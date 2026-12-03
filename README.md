@@ -63,7 +63,25 @@ _TODO_
 
 ## Assumptions
 
-_TODO_
+All inputs are estimated from split- and dividend-adjusted daily closes
+(see `src/params.py`).
+
+- **Spot price S0**: the last adjusted close in the selected window, i.e. on or
+  before the End Date.
+- **Strike price K**: the 60th percentile (linear interpolation) of adjusted
+  closing price *levels*, not returns. By default the percentile is taken over the
+  selected window. With the "full history" option it is taken over the entire
+  available history for the ticker, which can include dates after the End Date.
+- **Volatility sigma**: the sample standard deviation (ddof = 1) of daily log
+  returns ln(P_t / P_{t-1}) over the selected window, annualised by multiplying
+  by sqrt(252), assuming 252 trading days per year.
+- **Risk-free rate r**: the 13-week US T-bill yield (Yahoo Finance `^IRX`,
+  converted from percent to a decimal), using the last close on or before the
+  End Date. If the live download fails, the bundled snapshot is used, then a
+  default of 4%. The user can override r with any value from -5% to 25%.
+- **Maturity T**: a user input in years, with a default of 1 year. It must be
+  greater than 0 and at most 10 years.
+- **Minimum data**: the selected window must contain at least 30 trading days.
 
 ## Screenshots
 
