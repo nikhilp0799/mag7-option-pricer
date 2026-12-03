@@ -1,0 +1,209 @@
+"""Data layer: Mag 7 price histories and the risk-free rate.
+
+Every loader tries a live yfinance download first and falls back to the CSV
+snapshots in ``data/snapshots/`` when the network call fails or returns
+nothing. Callers are told which source was used so the UI can show it.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import yfinance as yf
+
+logger = logging.getLogger(__name__)
+
+MAG7: OrderedDict[str, str] = OrderedDict(
+    [
+        ("AAPL", "Apple Inc."),
+        ("MSFT", "Microsoft Corporation"),
+        ("NVDA", "NVIDIA Corporation"),
+        ("GOOGL", "Alphabet Inc. (Class A)"),
+        ("AMZN", "Amazon.com, Inc."),
+        ("META", "Meta Platforms, Inc."),
+        ("TSLA", "Tesla, Inc."),
+    ]
+)
+
+RISK_FREE_SYMBOL = "^IRX"  # 13-week US T-bill yield, quoted in percent
+DEFAULT_RISK_FREE_RATE = 0.04
+
+SNAPSHOT_DIR = Path(__file__).resolve().parent.parent / "data" / "snapshots"
+
+DateLike = str | date | pd.Timestamp | None
+
+
+@dataclass(frozen=True)
+class DataSource:
+    """Where a price series came from.
+
+    ``source`` is ``"live"`` or ``"snapshot"``. ``snapshot_last_date`` is the
+    last date in the snapshot file when the snapshot was used, else ``None``.
+    """
+
+    source: str
+    snapshot_last_date: date | None = None
+
+
+def snapshot_path(symbol: str) -> Path:
+    """CSV path for a symbol's snapshot (``^IRX`` is stored as ``IRX.csv``)."""
+    return SNAPSHOT_DIR / f"{symbol.lstrip('^')}.csv"
+
+
+def _normalize(raw: pd.DataFrame) -> pd.DataFrame:
+    """Reduce a yfinance or snapshot frame to a clean, sorted ``Close`` column."""
+    if raw is None or raw.empty:
+        return pd.DataFrame(columns=["Close"], index=pd.DatetimeIndex([], name="Date"))
+
+    df = raw
+    if isinstance(df.columns, pd.MultiIndex):
+        # yfinance returns (Price, Ticker) columns; pick the "Close" level.
+        level = next(
+            (i for i in range(df.columns.nlevels) if "Close" in df.columns.get_level_values(i)),
+            None,
+        )
+        if level is None:
+            raise ValueError("Downloaded data has no 'Close' column.")
+        df = df.xs("Close", axis=1, level=level)
+        if isinstance(df, pd.DataFrame):
+            df = df.iloc[:, 0]
+        close = df
+    else:
+        if "Close" not in df.columns:
+            raise ValueError("Data has no 'Close' column.")
+        close = df["Close"]
+        if isinstance(close, pd.DataFrame):  # duplicated column names
+            close = close.iloc[:, 0]
+
+    out = pd.DataFrame({"Close": pd.to_numeric(close, errors="coerce")})
+    out.index = pd.DatetimeIndex(pd.to_datetime(out.index))
+    if out.index.tz is not None:
+        out.index = out.index.tz_localize(None)
+    out.index = out.index.normalize()
+    out.index.name = "Date"
+    out = out.dropna()
+    out = out[~out.index.duplicated(keep="last")].sort_index()
+    return out
+
+
+def _fetch_live(symbol: str) -> pd.DataFrame:
+    """Download the full adjusted daily history for ``symbol`` from yfinance."""
+    raw = yf.download(
+        symbol,
+        period="max",
+        interval="1d",
+        auto_adjust=True,
+        progress=False,
+        threads=False,
+    )
+    return _normalize(raw)
+
+
+def _read_snapshot(symbol: str) -> pd.DataFrame:
+    path = snapshot_path(symbol)
+    if not path.exists():
+        raise FileNotFoundError(f"No snapshot found for {symbol} at {path}.")
+    raw = pd.read_csv(path, index_col=0, parse_dates=True)
+    return _normalize(raw)
+
+
+def _load_symbol(symbol: str) -> tuple[pd.DataFrame, DataSource]:
+    """Live download with snapshot fallback; returns the full history."""
+    try:
+        df = _fetch_live(symbol)
+        if not df.empty:
+            return df, DataSource(source="live")
+        logger.warning("Live download for %s returned no data; using snapshot.", symbol)
+    except Exception as exc:  # network errors, rate limits, parsing issues
+        logger.warning("Live download for %s failed (%s); using snapshot.", symbol, exc)
+
+    df = _read_snapshot(symbol)
+    if df.empty:
+        raise ValueError(f"Snapshot for {symbol} is empty and live data is unavailable.")
+    return df, DataSource(source="snapshot", snapshot_last_date=df.index[-1].date())
+
+
+def _validate_ticker(ticker: str) -> str:
+    symbol = str(ticker).strip().upper()
+    if symbol not in MAG7:
+        raise ValueError(f"Unknown ticker {ticker!r}. Choose one of: {', '.join(MAG7)}.")
+    return symbol
+
+
+def _to_timestamp(value: DateLike, name: str) -> pd.Timestamp | None:
+    if value is None:
+        return None
+    try:
+        ts = pd.Timestamp(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {name} date: {value!r}.") from exc
+    if ts.tz is not None:
+        ts = ts.tz_localize(None)
+    return ts.normalize()
+
+
+def load_full_history(ticker: str) -> tuple[pd.DataFrame, DataSource]:
+    """Full, unsliced adjusted close history for a Mag 7 ticker.
+
+    Returns ``(df, source)`` where ``df`` is indexed by date with a single
+    ``Close`` column, sorted ascending with NaNs removed.
+    """
+    return _load_symbol(_validate_ticker(ticker))
+
+
+def load_prices(
+    ticker: str, start: DateLike = None, end: DateLike = None
+) -> tuple[pd.DataFrame, DataSource]:
+    """Adjusted close prices for a Mag 7 ticker within ``[start, end]`` inclusive.
+
+    ``start``/``end`` may be ``None`` to leave that side open. Raises
+    ``ValueError`` for an unknown ticker, ``start >= end``, or an empty range.
+    """
+    symbol = _validate_ticker(ticker)
+    start_ts = _to_timestamp(start, "start")
+    end_ts = _to_timestamp(end, "end")
+    if start_ts is not None and end_ts is not None and start_ts >= end_ts:
+        raise ValueError(
+            f"Start date ({start_ts.date()}) must be before end date ({end_ts.date()})."
+        )
+
+    full, source = _load_symbol(symbol)
+    sliced = full.loc[start_ts:end_ts]
+    if sliced.empty:
+        lo = start_ts.date() if start_ts is not None else "the beginning"
+        hi = end_ts.date() if end_ts is not None else "the latest date"
+        raise ValueError(
+            f"No {symbol} data between {lo} and {hi}. Available data spans "
+            f"{full.index[0].date()} to {full.index[-1].date()}."
+        )
+    return sliced.copy(), source
+
+
+def get_risk_free_rate(as_of_date: DateLike = None) -> tuple[float, str]:
+    """Annualised risk-free rate as a decimal, and where it came from.
+
+    Uses the last ^IRX (13-week T-bill) close on or before ``as_of_date``
+    (latest available if ``None``), converted from percent to decimal. Falls
+    back to ``data/snapshots/IRX.csv``, then to ``DEFAULT_RISK_FREE_RATE``.
+    The label is ``"live"``, ``"snapshot"`` or ``"default"``.
+    """
+    as_of = _to_timestamp(as_of_date, "as_of")
+
+    loaders = (("live", _fetch_live), ("snapshot", _read_snapshot))
+    for label, loader in loaders:
+        try:
+            df = loader(RISK_FREE_SYMBOL)
+        except Exception as exc:
+            logger.warning("Risk-free rate %s source failed (%s).", label, exc)
+            continue
+        series = df["Close"] if as_of is None else df.loc[:as_of, "Close"]
+        if not series.empty:
+            return float(series.iloc[-1]) / 100.0, label
+        logger.warning("Risk-free rate %s source has no data on/before %s.", label, as_of)
+
+    return DEFAULT_RISK_FREE_RATE, "default"
