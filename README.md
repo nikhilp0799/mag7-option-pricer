@@ -114,6 +114,87 @@ Each step below is its own function.
   log-spaced sample sizes, and a table at N = 1k, 5k, 10k, 50k and 100k that
   uses the first N draws. The SE shrinks like 1 / sqrt(N).
 
+### Component III — Two-component normal mixture
+
+Implemented in `src/mixture.py`. It reuses the GBM normals, payoffs and
+discounting, and the shared estimators in `src/analytics.py`.
+
+**Why a mixture?** Daily stock returns are not normal. They have fat tails
+(excess kurtosis) and some skew: most days are calm, and a minority of
+turbulent days produce large moves. A single normal, which is what GBM
+assumes, understates the chance of large moves. A two-component mixture
+captures this with a "calm" and a "turbulent" regime. For AAPL 2023–2024 the
+sample excess kurtosis of daily log returns is 2.6, and the BIC of the
+2-component fit is about 22 points lower (better) than the 1-component fit.
+That is strong evidence for the second component. The app reports both BICs
+and warns if the mixture is not preferred.
+
+1. **Fit**: fit a Gaussian mixture to the selected window's daily log returns
+   with `GaussianMixture(n_components=2, covariance_type="full", n_init=10)`.
+   Returns are standardised for the fit and mapped back afterwards, and EM runs
+   to a tolerance of 1e-8. The components are ordered by standard deviation:
+   component 1 is calm, component 2 is turbulent.
+
+   ```text
+   r_daily ~ p_1 * N(m_1, s_1^2) + p_2 * N(m_2, s_2^2),   p_1 + p_2 = 1,  s_1 < s_2
+   BIC = -2 * logL + k * ln(n)      (k = 2 for one normal, 5 for the mixture)
+   ```
+
+2. **Horizon scaling** (regime-mixture assumption): with D = 252 * T trading
+   days, each simulated path stays in one regime for the whole horizon:
+
+   ```text
+   X = ln(S_T / S0) ~ p_1 * N(m_1 * D, s_1^2 * D) + p_2 * N(m_2 * D, s_2^2 * D)
+   ```
+
+   This is a modelling choice. It keeps the fat tails and skew at the option
+   horizon. Redrawing the regime every day would make the sum of D daily
+   returns close to normal again, by the central limit theorem.
+
+3. **Risk-neutral adjustment**: shift both component means by the same
+   constant c, so the discounted stock price is a martingale:
+
+   ```text
+   c    = r * T - log( sum_i p_i * exp(m_i * D + s_i^2 * D / 2) )   (computed with logsumexp)
+   mu_i = m_i * D + c
+   v_i  = s_i * sqrt(D)
+   =>  E[S_T] = S0 * sum_i p_i * exp(mu_i + v_i^2 / 2) = S0 * exp(r * T)   exactly
+   ```
+
+   The weights, the gap between the regime means and the regime volatilities
+   are unchanged, so the shape of the distribution is preserved.
+
+4. **Monte Carlo**: use the same N = 100,000 standard normals Z as GBM
+   (common random numbers, so the two models are compared on the same draws).
+   Each path's regime comes from an independent stream seeded with seed + 1:
+
+   ```text
+   U_j ~ Uniform(0, 1);   label_j = 2 if U_j > p_1 else 1
+   X_j   = mu_label_j + v_label_j * Z_j
+   S_T,j = S0 * exp(X_j)
+   ```
+
+   Payoffs, discounting, SE, CI and convergence work exactly as in
+   Component II.
+
+5. **Closed-form benchmark**: a mixture of lognormals prices as a weighted sum
+   of Black-Scholes-type terms:
+
+   ```text
+   F_i  = S0 * exp(mu_i + v_i^2 / 2)
+   d1_i = (ln(F_i / K) + v_i^2 / 2) / v_i,    d2_i = d1_i - v_i
+   C = exp(-r * T) * sum_i p_i * [F_i * N(d1_i) - K * N(d2_i)]
+   P = exp(-r * T) * sum_i p_i * [K * N(-d2_i) - F_i * N(-d1_i)]
+   ```
+
+   When both components are identical, this reduces to Black-Scholes with
+   sigma = s * sqrt(252).
+
+6. **Implied volatility**: the Black-Scholes sigma that reproduces each
+   closed-form mixture price, solved with Brent's method on [1e-4, 5] (NaN if
+   there is no root). Comparing it with the GBM sigma shows how much the fat
+   tails change the price.
+
 ## Assumptions
 
 All inputs are estimated from split- and dividend-adjusted daily closes

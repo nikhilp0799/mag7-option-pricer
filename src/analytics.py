@@ -5,6 +5,7 @@ Everything here is model-agnostic: the functions take an array of
 paths were generated, so the GBM and normal-mixture engines both reuse them.
 
 * ``black_scholes``     - closed-form European call/put benchmark.
+* ``implied_volatility`` - Black-Scholes implied vol of a call or put price.
 * ``mc_estimate``       - price, standard error and confidence interval.
 * ``parity_gap``        - put-call parity residual C - P - (S0 - K e^{-rT}).
 * ``convergence_path``  - running estimate and CI at log-spaced sample sizes.
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import brentq
 from scipy.stats import norm
 
 CONVERGENCE_COLUMNS = ["n", "estimate", "std_error", "ci_low", "ci_high"]
@@ -62,6 +64,39 @@ def black_scholes(S0: float, K: float, r: float, sigma: float, T: float) -> tupl
     call = S0 * norm.cdf(d1) - disc_k * norm.cdf(d2)
     put = disc_k * norm.cdf(-d2) - S0 * norm.cdf(-d1)
     return float(call), float(put)
+
+
+IV_BOUNDS = (1e-4, 5.0)
+
+
+def implied_volatility(
+    price: float, S0: float, K: float, r: float, T: float, kind: str = "call"
+) -> float:
+    """Black-Scholes implied volatility of a European ``kind`` ("call"/"put") price.
+
+    Solves black_scholes(S0, K, r, sigma, T) = price for sigma with Brent's
+    method on [1e-4, 5]. Returns NaN when no root lies in that bracket, e.g.
+    when the price is at or below intrinsic value or above the no-arbitrage bound.
+    """
+    if kind not in ("call", "put"):
+        raise ValueError(f"kind must be 'call' or 'put', got {kind!r}.")
+    if not math.isfinite(price):
+        return float("nan")
+    idx = 0 if kind == "call" else 1
+    lo, hi = IV_BOUNDS
+
+    def objective(sigma: float) -> float:
+        return black_scholes(S0, K, r, sigma, T)[idx] - price
+
+    try:
+        f_lo, f_hi = objective(lo), objective(hi)
+        if f_lo == 0.0:
+            return lo
+        if f_lo * f_hi > 0:
+            return float("nan")
+        return float(brentq(objective, lo, hi, xtol=1e-12, rtol=1e-12, maxiter=500))
+    except (ValueError, RuntimeError):
+        return float("nan")
 
 
 def parity_gap(call: float, put: float, S0: float, K: float, r: float, T: float) -> float:
