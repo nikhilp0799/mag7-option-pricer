@@ -8,7 +8,8 @@ Definitions (matching the README "Assumptions" section):
 
 * S0    - last adjusted close in the selected window.
 * K     - 60th percentile (linear interpolation) of adjusted close *levels*,
-          over the selected window or over the full available history.
+          over the selected window (default) or, optionally, over the full
+          available history up to and including the End Date (no look-ahead).
 * sigma - sample std (ddof=1) of daily log returns in the window x sqrt(252).
 * r     - 13-week T-bill yield (^IRX) on or before the End Date, as a decimal,
           unless the user overrides it.
@@ -121,7 +122,7 @@ class PricingInputs:
     ``start``/``end`` are the dates the user asked for; ``first_obs``/``last_obs``
     are the first and last trading days actually in the window. ``k_first_obs``,
     ``k_last_obs`` and ``k_n_obs`` describe the sample K was computed from (the
-    window, or the full history when ``strike_basis == "full"``).
+    window, or the full history up to the End Date when ``strike_basis == "full"``).
     """
 
     ticker: str
@@ -146,11 +147,19 @@ class PricingInputs:
     k_last_obs: date
     k_n_obs: int
 
+    @property
+    def moneyness(self) -> float:
+        """S0 / K: above 1 the call is in the money, below 1 the put is."""
+        return self.S0 / self.K
+
     def _strike_explanation(self) -> str:
         pct = f"{self.strike_quantile * 100:g}th percentile"
-        span = f"{_fmt_date(self.k_first_obs)} to {_fmt_date(self.k_last_obs)} ({self.k_n_obs} obs)"
         if self.strike_basis == "full":
-            return f"{pct} of adjusted closes over the full available history, {span}"
+            return (
+                f"{pct} of all adjusted closes from first available date to End Date "
+                f"({self.k_n_obs} obs)"
+            )
+        span = f"{_fmt_date(self.k_first_obs)} to {_fmt_date(self.k_last_obs)} ({self.k_n_obs} obs)"
         return f"{pct} of adjusted closes over the selected window, {span}"
 
     def _rate_explanation(self) -> str:
@@ -231,8 +240,9 @@ def build_inputs(
     """Estimate all pricing inputs for ``ticker`` over ``[start, end]``.
 
     S0 and sigma always come from the selected window. K comes from the window
-    (``strike_basis="window"``) or from the full available history
-    (``strike_basis="full"``). r is ``r_override`` when given, otherwise the
+    (``strike_basis="window"``, default) or from the full available history up
+    to and including the End Date (``strike_basis="full"``; never uses prices
+    after the valuation date). r is ``r_override`` when given, otherwise the
     ^IRX rate on or before ``end``. The loaders are injectable for testing.
     """
     _validate_scalar_inputs(T, strike_basis, r_override)
@@ -259,7 +269,8 @@ def build_inputs(
 
     if strike_basis == "full":
         full_df, _ = history_loader(ticker)
-        strike_prices = _as_series(full_df)
+        cutoff = pd.Timestamp(end).normalize() if end is not None else prices.index[-1]
+        strike_prices = _as_series(full_df).sort_index().loc[:cutoff]
     else:
         strike_prices = prices
     K = estimate_strike(strike_prices, strike_quantile)
