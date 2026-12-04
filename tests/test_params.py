@@ -159,6 +159,38 @@ def test_window_and_full_strike_basis_differ():
     assert full.k_first_obs == FULL.index[0].date()
 
 
+def test_full_basis_excludes_prices_after_end_date():
+    # History runs well past the End Date, with a huge jump right after it.
+    end = pd.Timestamp("2024-06-14")
+    idx = pd.bdate_range("2020-01-01", "2026-06-30", name="Date")
+    closes = np.where(idx <= end, 100.0 + np.arange(len(idx)) * 0.01, 10_000.0)
+    history = pd.DataFrame({"Close": closes}, index=idx)
+
+    def long_history(ticker):
+        return history, SNAPSHOT_SOURCE
+
+    inp = params.build_inputs(
+        "AAPL",
+        "2024-01-01",
+        end,
+        strike_basis="full",
+        price_loader=fake_prices,
+        history_loader=long_history,
+        rate_loader=fake_rate,
+    )
+    upto_end = history.loc[:end, "Close"]
+    assert inp.K == np.quantile(upto_end.to_numpy(), 0.60)
+    assert inp.K < 10_000.0
+    assert inp.k_last_obs == end.date()  # End Date itself is included
+    assert inp.k_n_obs == len(upto_end)
+    assert inp.k_first_obs == date(2020, 1, 1)
+
+
+def test_moneyness_is_spot_over_strike():
+    inp = _build()
+    assert inp.moneyness == pytest.approx(inp.S0 / inp.K)
+
+
 def test_r_override_is_used_and_labelled():
     inp = _build(r_override=0.05)
     assert inp.r == 0.05
@@ -292,5 +324,8 @@ def test_to_display_rows_covers_core_parameters():
 
 def test_display_rows_label_full_basis_and_override():
     rows = {n: why for n, _, why in _build(strike_basis="full", r_override=0.02).to_display_rows()}
-    assert "full available history" in rows["Strike K"]
+    assert rows["Strike K"] == (
+        "60th percentile of all adjusted closes from first available date to End Date "
+        f"({len(FULL)} obs)"
+    )
     assert rows["Risk-free rate r"] == "User override"

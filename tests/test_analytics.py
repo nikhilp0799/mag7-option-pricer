@@ -1,0 +1,174 @@
+"""Offline tests for model-agnostic pricing analytics."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.stats import norm
+
+from src import analytics
+from src.analytics import MCEstimate
+
+# --- Black-Scholes -----------------------------------------------------------
+
+
+def test_black_scholes_reference_values():
+    call, put = analytics.black_scholes(100, 100, 0.05, 0.2, 1)
+    assert call == pytest.approx(10.4506, abs=1e-3)
+    assert put == pytest.approx(5.5735, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "S0,K,r,sigma,T",
+    [
+        (100, 100, 0.05, 0.2, 1),
+        (120, 100, 0.03, 0.35, 0.5),
+        (50, 80, 0.0, 0.6, 2),
+        (10, 9, -0.01, 0.1, 5),
+    ],
+)
+def test_black_scholes_exact_parity(S0, K, r, sigma, T):
+    call, put = analytics.black_scholes(S0, K, r, sigma, T)
+    assert analytics.parity_gap(call, put, S0, K, r, T) == pytest.approx(0.0, abs=1e-10)
+    assert call >= max(S0 - K * math.exp(-r * T), 0.0) - 1e-12
+    assert put >= 0.0
+
+
+@pytest.mark.parametrize("bad", [{"S0": 0}, {"K": -1}, {"sigma": 0}, {"T": 0}])
+def test_black_scholes_rejects_bad_inputs(bad):
+    args = {"S0": 100, "K": 100, "r": 0.05, "sigma": 0.2, "T": 1, **bad}
+    with pytest.raises(ValueError):
+        analytics.black_scholes(**args)
+
+
+def test_parity_gap_formula():
+    gap = analytics.parity_gap(12.0, 3.0, 100.0, 95.0, 0.04, 1.0)
+    assert gap == pytest.approx(12.0 - 3.0 - (100.0 - 95.0 * math.exp(-0.04)))
+
+
+# --- mc_estimate -------------------------------------------------------------
+
+
+def test_mc_estimate_known_array():
+    x = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    est = analytics.mc_estimate(x, conf=0.95)
+    se = np.std(x, ddof=1) / math.sqrt(5)  # sqrt(2.5) / sqrt(5)
+    z = norm.ppf(0.975)
+    assert isinstance(est, MCEstimate)
+    assert est.price == 3.0
+    assert est.std_error == pytest.approx(se)
+    assert est.std_error == pytest.approx(math.sqrt(0.5))
+    assert est.ci_low == pytest.approx(3.0 - z * se)
+    assert est.ci_high == pytest.approx(3.0 + z * se)
+    assert est.n == 5
+    assert est.conf == 0.95
+    assert est.contains(3.0)
+    assert est.ci_width == pytest.approx(2 * z * se)
+
+
+def test_mc_estimate_99_wider_than_95():
+    x = np.random.default_rng(0).exponential(5.0, 10_000)
+    e95 = analytics.mc_estimate(x, conf=0.95)
+    e99 = analytics.mc_estimate(x, conf=0.99)
+    assert e99.price == e95.price
+    assert e99.std_error == e95.std_error
+    assert e99.ci_width > e95.ci_width
+    assert e99.ci_low < e95.ci_low and e99.ci_high > e95.ci_high
+
+
+@pytest.mark.parametrize("conf", [0.0, 1.0, 1.5])
+def test_mc_estimate_rejects_bad_conf(conf):
+    with pytest.raises(ValueError, match="Confidence"):
+        analytics.mc_estimate([1.0, 2.0], conf=conf)
+
+
+def test_mc_estimate_rejects_too_few_or_nan():
+    with pytest.raises(ValueError):
+        analytics.mc_estimate([1.0])
+    with pytest.raises(ValueError):
+        analytics.mc_estimate([1.0, np.nan])
+
+
+def test_mc_estimate_is_frozen():
+    est = analytics.mc_estimate([1.0, 2.0, 3.0])
+    with pytest.raises(AttributeError):
+        est.price = 0.0
+
+
+# --- convergence -------------------------------------------------------------
+
+PAYOFFS = np.maximum(np.random.default_rng(1).lognormal(0.0, 0.3, 100_000) - 1.0, 0.0)
+
+
+def test_convergence_path_shape_and_monotone_n():
+    path = analytics.convergence_path(PAYOFFS)
+    assert list(path.columns) == ["n", "estimate", "std_error", "ci_low", "ci_high"]
+    assert path["n"].is_monotonic_increasing
+    assert path["n"].is_unique
+    assert path["n"].iloc[0] == 100
+    assert path["n"].iloc[-1] == len(PAYOFFS)
+    assert 150 <= len(path) <= 200
+    assert (path["ci_low"] <= path["estimate"]).all()
+    assert (path["estimate"] <= path["ci_high"]).all()
+
+
+def test_convergence_path_last_point_matches_full_sample():
+    path = analytics.convergence_path(PAYOFFS)
+    full = analytics.mc_estimate(PAYOFFS)
+    last = path.iloc[-1]
+    assert last["estimate"] == pytest.approx(PAYOFFS.mean(), rel=1e-12)
+    assert last["std_error"] == pytest.approx(full.std_error, rel=1e-9)
+
+
+def test_convergence_path_matches_direct_computation():
+    path = analytics.convergence_path(PAYOFFS, n_points=25)
+    for _, row in path.iterrows():
+        direct = analytics.mc_estimate(PAYOFFS[: int(row["n"])])
+        assert row["estimate"] == pytest.approx(direct.price, rel=1e-10)
+        assert row["std_error"] == pytest.approx(direct.std_error, rel=1e-8)
+
+
+def test_convergence_path_se_scales_with_inverse_sqrt_n():
+    path = analytics.convergence_path(PAYOFFS)
+    se_1k = path.loc[(path["n"] - 1_000).abs().idxmin(), "std_error"]
+    se_100k = path.loc[(path["n"] - 100_000).abs().idxmin(), "std_error"]
+    assert 0.07 < se_100k / se_1k < 0.13
+
+
+def test_convergence_path_small_sample():
+    path = analytics.convergence_path(PAYOFFS[:50])
+    assert path["n"].iloc[0] == 50
+    assert path["n"].iloc[-1] == 50
+
+
+def test_convergence_table_rows_and_first_n_draws():
+    table = analytics.convergence_table(PAYOFFS)
+    assert list(table.columns) == ["n", "estimate", "std_error", "ci_low", "ci_high", "ci_width"]
+    assert table["n"].tolist() == [1_000, 5_000, 10_000, 50_000, 100_000]
+    for _, row in table.iterrows():
+        n = int(row["n"])
+        assert row["estimate"] == pytest.approx(PAYOFFS[:n].mean())
+        assert row["ci_width"] == pytest.approx(row["ci_high"] - row["ci_low"])
+
+
+def test_convergence_table_skips_sizes_above_n():
+    table = analytics.convergence_table(PAYOFFS[:20_000])
+    assert table["n"].tolist() == [1_000, 5_000, 10_000]
+
+
+def test_convergence_table_benchmark_column():
+    assert "abs_error_vs_benchmark" not in analytics.convergence_table(PAYOFFS).columns
+    bench = 0.1
+    table = analytics.convergence_table(PAYOFFS, benchmark=bench)
+    assert "abs_error_vs_benchmark" in table.columns
+    expected = (table["estimate"] - bench).abs()
+    pd.testing.assert_series_equal(table["abs_error_vs_benchmark"], expected, check_names=False)
+
+
+def test_convergence_table_empty_when_all_sizes_too_large():
+    table = analytics.convergence_table(PAYOFFS[:500], benchmark=1.0)
+    assert table.empty
+    assert "abs_error_vs_benchmark" in table.columns
