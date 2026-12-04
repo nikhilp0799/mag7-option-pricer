@@ -123,6 +123,8 @@ class PricingInputs:
     are the first and last trading days actually in the window. ``k_first_obs``,
     ``k_last_obs`` and ``k_n_obs`` describe the sample K was computed from (the
     window, or the full history up to the End Date when ``strike_basis == "full"``).
+    ``price_snapshot_last_date`` is the snapshot's last date when prices came
+    from the offline snapshot, else ``None``.
     """
 
     ticker: str
@@ -146,6 +148,7 @@ class PricingInputs:
     k_first_obs: date
     k_last_obs: date
     k_n_obs: int
+    price_snapshot_last_date: date | None = None
 
     @property
     def moneyness(self) -> float:
@@ -304,4 +307,5 @@ def build_inputs(
         k_first_obs=strike_prices.index[0].date(),
         k_last_obs=strike_prices.index[-1].date(),
         k_n_obs=len(strike_prices),
+        price_snapshot_last_date=source.snapshot_last_date,
     )

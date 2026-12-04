@@ -25,6 +25,13 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+For an offline demo (no network calls; prices and the ^IRX rate come from the
+bundled snapshots in `data/snapshots/`, and the app labels them as such):
+
+```bash
+MAG7_OFFLINE=1 streamlit run app.py
+```
+
 ## Test
 
 ```bash

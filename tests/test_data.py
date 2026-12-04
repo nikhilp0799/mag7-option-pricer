@@ -155,3 +155,56 @@ def test_risk_free_rate_default_when_no_sources(monkeypatch, tmp_path):
     rate, label = data.get_risk_free_rate("2024-01-02")
     assert label == "default"
     assert rate == data.DEFAULT_RISK_FREE_RATE
+
+
+# --- offline switch ----------------------------------------------------------
+
+
+def test_offline_env_skips_live_fetch(monkeypatch):
+    calls = []
+
+    def _spy(symbol):
+        calls.append(symbol)
+        raise AssertionError("live fetch must not be called when MAG7_OFFLINE=1")
+
+    monkeypatch.setattr(data, "_fetch_live", _spy)
+    monkeypatch.setenv("MAG7_OFFLINE", "1")
+    assert data.is_offline()
+
+    df, src = data.load_prices("NVDA", "2024-01-01", "2024-06-30")
+    rate, label = data.get_risk_free_rate("2024-06-30")
+    full, full_src = data.load_full_history("NVDA")
+
+    assert calls == []
+    assert src.source == full_src.source == "snapshot"
+    assert src.snapshot_last_date is not None
+    assert label == "snapshot"
+    assert 0.0 < rate < 0.2
+    assert not df.empty and len(full) > len(df)
+
+
+@pytest.mark.parametrize("value,expected", [("1", True), ("true", True), ("0", False), ("", False)])
+def test_is_offline_values(monkeypatch, value, expected):
+    monkeypatch.setenv("MAG7_OFFLINE", value)
+    assert data.is_offline() is expected
+
+
+def test_slice_window_matches_load_prices():
+    full, _ = data.load_full_history("AMZN")
+    window, _ = data.load_prices("AMZN", "2021-03-01", "2021-09-30")
+    pd.testing.assert_frame_equal(
+        data.slice_window(full, "AMZN", "2021-03-01", "2021-09-30"), window
+    )
+    with pytest.raises(ValueError, match="must be before"):
+        data.slice_window(full, "AMZN", "2021-09-30", "2021-03-01")
+
+
+def test_rate_on_or_before_handles_missing_history():
+    assert data.rate_on_or_before(None, "default", "2024-01-02") == (
+        data.DEFAULT_RISK_FREE_RATE,
+        "default",
+    )
+    history, label = data.load_risk_free_history()
+    assert label == "snapshot"
+    # Before the first ^IRX observation (1960) there is nothing: default.
+    assert data.rate_on_or_before(history, label, "1950-01-03")[1] == "default"

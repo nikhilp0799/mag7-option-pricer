@@ -172,3 +172,34 @@ def test_convergence_table_empty_when_all_sizes_too_large():
     table = analytics.convergence_table(PAYOFFS[:500], benchmark=1.0)
     assert table.empty
     assert "abs_error_vs_benchmark" in table.columns
+
+
+# --- return summary ----------------------------------------------------------
+
+
+def test_return_summary_values():
+    from scipy.stats import kurtosis, skew
+
+    x = np.random.default_rng(3).standard_t(df=4, size=5_000) * 0.01
+    table = analytics.return_summary(x)
+    assert table["Statistic"].tolist() == [
+        "Count",
+        "Mean",
+        "Std dev",
+        "Skewness",
+        "Excess kurtosis",
+        "Min",
+        "Max",
+    ]
+    vals = dict(zip(table["Statistic"], table["Value"], strict=True))
+    assert vals["Count"] == 5_000
+    assert vals["Std dev"] == pytest.approx(np.std(x, ddof=1))
+    assert vals["Skewness"] == pytest.approx(skew(x, bias=False))
+    assert vals["Excess kurtosis"] == pytest.approx(kurtosis(x, bias=False))
+    assert vals["Excess kurtosis"] > 0  # Student-t is fat-tailed
+    assert vals["Min"] == x.min() and vals["Max"] == x.max()
+
+
+def test_return_summary_rejects_tiny_sample():
+    with pytest.raises(ValueError):
+        analytics.return_summary([0.01, 0.02])
