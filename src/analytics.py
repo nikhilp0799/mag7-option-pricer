@@ -10,6 +10,7 @@ paths were generated, so the GBM and normal-mixture engines both reuse them.
 * ``parity_gap``        - put-call parity residual C - P - (S0 - K e^{-rT}).
 * ``convergence_path``  - running estimate and CI at log-spaced sample sizes.
 * ``convergence_table`` - estimate/CI at fixed sample sizes using the first n draws.
+* ``return_summary``    - descriptive statistics of daily log returns.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
-from scipy.stats import norm
+from scipy.stats import kurtosis, norm, skew
 
 CONVERGENCE_COLUMNS = ["n", "estimate", "std_error", "ci_low", "ci_high"]
 DEFAULT_TABLE_SIZES = (1_000, 5_000, 10_000, 50_000, 100_000)
@@ -227,3 +228,29 @@ def convergence_table(
             row["abs_error_vs_benchmark"] = abs(est.price - benchmark)
         rows.append(row)
     return pd.DataFrame(rows, columns=columns)
+
+
+# --- descriptive statistics ----------------------------------------------------
+
+
+def return_summary(returns) -> pd.DataFrame:
+    """Descriptive statistics of daily log returns as a two-column frame.
+
+    Rows: count, mean, std (ddof=1), skewness, excess kurtosis (Fisher, so a
+    normal distribution scores 0), min, max. Skewness and kurtosis use
+    ``scipy.stats`` with ``bias=False``.
+    """
+    x = np.asarray(returns, dtype=float).ravel()
+    x = x[np.isfinite(x)]
+    if x.size < 4:
+        raise ValueError("Need at least 4 returns for summary statistics.")
+    stats = {
+        "Count": float(x.size),
+        "Mean": float(x.mean()),
+        "Std dev": float(x.std(ddof=1)),
+        "Skewness": float(skew(x, bias=False)),
+        "Excess kurtosis": float(kurtosis(x, fisher=True, bias=False)),
+        "Min": float(x.min()),
+        "Max": float(x.max()),
+    }
+    return pd.DataFrame({"Statistic": list(stats), "Value": list(stats.values())})

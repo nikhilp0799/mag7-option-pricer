@@ -3,11 +3,15 @@
 Every loader tries a live yfinance download first and falls back to the CSV
 snapshots in ``data/snapshots/`` when the network call fails or returns
 nothing. Callers are told which source was used so the UI can show it.
+
+Set the environment variable ``MAG7_OFFLINE=1`` to skip the live download
+entirely and use the snapshots (prices and ^IRX), e.g. for an offline demo.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date
@@ -30,6 +34,17 @@ MAG7: OrderedDict[str, str] = OrderedDict(
     ]
 )
 
+MAG7_SHORT: dict[str, str] = {
+    "AAPL": "Apple",
+    "MSFT": "Microsoft",
+    "NVDA": "NVIDIA",
+    "GOOGL": "Alphabet",
+    "AMZN": "Amazon",
+    "META": "Meta",
+    "TSLA": "Tesla",
+}
+
+OFFLINE_ENV_VAR = "MAG7_OFFLINE"
 RISK_FREE_SYMBOL = "^IRX"  # 13-week US T-bill yield, quoted in percent
 DEFAULT_RISK_FREE_RATE = 0.04
 
@@ -112,15 +127,23 @@ def _read_snapshot(symbol: str) -> pd.DataFrame:
     return _normalize(raw)
 
 
+def is_offline() -> bool:
+    """True when ``MAG7_OFFLINE`` is set to 1/true/yes: never call yfinance."""
+    return os.environ.get(OFFLINE_ENV_VAR, "").strip().lower() in {"1", "true", "yes"}
+
+
 def _load_symbol(symbol: str) -> tuple[pd.DataFrame, DataSource]:
     """Live download with snapshot fallback; returns the full history."""
-    try:
-        df = _fetch_live(symbol)
-        if not df.empty:
-            return df, DataSource(source="live")
-        logger.warning("Live download for %s returned no data; using snapshot.", symbol)
-    except Exception as exc:  # network errors, rate limits, parsing issues
-        logger.warning("Live download for %s failed (%s); using snapshot.", symbol, exc)
+    if is_offline():
+        logger.info("%s=1: using the %s snapshot without a live download.", OFFLINE_ENV_VAR, symbol)
+    else:
+        try:
+            df = _fetch_live(symbol)
+            if not df.empty:
+                return df, DataSource(source="live")
+            logger.warning("Live download for %s returned no data; using snapshot.", symbol)
+        except Exception as exc:  # network errors, rate limits, parsing issues
+            logger.warning("Live download for %s failed (%s); using snapshot.", symbol, exc)
 
     df = _read_snapshot(symbol)
     if df.empty:
@@ -147,6 +170,18 @@ def _to_timestamp(value: DateLike, name: str) -> pd.Timestamp | None:
     return ts.normalize()
 
 
+def _validate_range(
+    start: DateLike, end: DateLike
+) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
+    start_ts = _to_timestamp(start, "start")
+    end_ts = _to_timestamp(end, "end")
+    if start_ts is not None and end_ts is not None and start_ts >= end_ts:
+        raise ValueError(
+            f"Start date ({start_ts.date()}) must be before end date ({end_ts.date()})."
+        )
+    return start_ts, end_ts
+
+
 def load_full_history(ticker: str) -> tuple[pd.DataFrame, DataSource]:
     """Full, unsliced adjusted close history for a Mag 7 ticker.
 
@@ -154,6 +189,25 @@ def load_full_history(ticker: str) -> tuple[pd.DataFrame, DataSource]:
     ``Close`` column, sorted ascending with NaNs removed.
     """
     return _load_symbol(_validate_ticker(ticker))
+
+
+def slice_window(
+    full: pd.DataFrame, ticker: str, start: DateLike = None, end: DateLike = None
+) -> pd.DataFrame:
+    """Slice a full history to ``[start, end]`` inclusive, with the same checks as
+    ``load_prices``. Lets callers cache one full history and slice it many times.
+    """
+    symbol = _validate_ticker(ticker)
+    start_ts, end_ts = _validate_range(start, end)
+    sliced = full.loc[start_ts:end_ts]
+    if sliced.empty:
+        lo = start_ts.date() if start_ts is not None else "the beginning"
+        hi = end_ts.date() if end_ts is not None else "the latest date"
+        raise ValueError(
+            f"No {symbol} data between {lo} and {hi}. Available data spans "
+            f"{full.index[0].date()} to {full.index[-1].date()}."
+        )
+    return sliced.copy()
 
 
 def load_prices(
@@ -165,23 +219,45 @@ def load_prices(
     ``ValueError`` for an unknown ticker, ``start >= end``, or an empty range.
     """
     symbol = _validate_ticker(ticker)
-    start_ts = _to_timestamp(start, "start")
-    end_ts = _to_timestamp(end, "end")
-    if start_ts is not None and end_ts is not None and start_ts >= end_ts:
-        raise ValueError(
-            f"Start date ({start_ts.date()}) must be before end date ({end_ts.date()})."
-        )
-
+    _validate_range(start, end)  # fail fast, before any download
     full, source = _load_symbol(symbol)
-    sliced = full.loc[start_ts:end_ts]
-    if sliced.empty:
-        lo = start_ts.date() if start_ts is not None else "the beginning"
-        hi = end_ts.date() if end_ts is not None else "the latest date"
-        raise ValueError(
-            f"No {symbol} data between {lo} and {hi}. Available data spans "
-            f"{full.index[0].date()} to {full.index[-1].date()}."
-        )
-    return sliced.copy(), source
+    return slice_window(full, symbol, start, end), source
+
+
+def load_risk_free_history() -> tuple[pd.DataFrame | None, str]:
+    """Full ^IRX history (in percent) and its source: "live", "snapshot", or
+    ``(None, "default")`` when neither is available.
+    """
+    loaders = [("snapshot", _read_snapshot)]
+    if not is_offline():
+        loaders.insert(0, ("live", _fetch_live))
+    for label, loader in loaders:
+        try:
+            df = loader(RISK_FREE_SYMBOL)
+        except Exception as exc:
+            logger.warning("Risk-free rate %s source failed (%s).", label, exc)
+            continue
+        if not df.empty:
+            return df, label
+        logger.warning("Risk-free rate %s source returned no data.", label)
+    return None, "default"
+
+
+def rate_on_or_before(
+    history: pd.DataFrame | None, label: str, as_of_date: DateLike = None
+) -> tuple[float, str]:
+    """Last ^IRX close on or before ``as_of_date`` as a decimal, with its label.
+
+    Falls back to ``(DEFAULT_RISK_FREE_RATE, "default")`` when there is no
+    history or no observation on or before the date.
+    """
+    as_of = _to_timestamp(as_of_date, "as_of")
+    if history is not None:
+        series = history["Close"] if as_of is None else history.loc[:as_of, "Close"]
+        if not series.empty:
+            return float(series.iloc[-1]) / 100.0, label
+        logger.warning("Risk-free rate %s source has no data on/before %s.", label, as_of)
+    return DEFAULT_RISK_FREE_RATE, "default"
 
 
 def get_risk_free_rate(as_of_date: DateLike = None) -> tuple[float, str]:
@@ -192,18 +268,5 @@ def get_risk_free_rate(as_of_date: DateLike = None) -> tuple[float, str]:
     back to ``data/snapshots/IRX.csv``, then to ``DEFAULT_RISK_FREE_RATE``.
     The label is ``"live"``, ``"snapshot"`` or ``"default"``.
     """
-    as_of = _to_timestamp(as_of_date, "as_of")
-
-    loaders = (("live", _fetch_live), ("snapshot", _read_snapshot))
-    for label, loader in loaders:
-        try:
-            df = loader(RISK_FREE_SYMBOL)
-        except Exception as exc:
-            logger.warning("Risk-free rate %s source failed (%s).", label, exc)
-            continue
-        series = df["Close"] if as_of is None else df.loc[:as_of, "Close"]
-        if not series.empty:
-            return float(series.iloc[-1]) / 100.0, label
-        logger.warning("Risk-free rate %s source has no data on/before %s.", label, as_of)
-
-    return DEFAULT_RISK_FREE_RATE, "default"
+    history, label = load_risk_free_history()
+    return rate_on_or_before(history, label, as_of_date)
