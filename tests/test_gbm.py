@@ -3,43 +3,14 @@
 from __future__ import annotations
 
 import math
-from datetime import date
 
 import numpy as np
 import pytest
 
 from src import data, gbm
 from src.analytics import black_scholes, mc_estimate
-from src.params import PricingInputs, build_inputs
-
-
-def make_inputs(S0: float, K: float, r: float, sigma: float, T: float) -> PricingInputs:
-    """PricingInputs with the given model parameters and placeholder provenance."""
-    d = date(2024, 1, 2)
-    return PricingInputs(
-        ticker="TEST",
-        start=d,
-        end=d,
-        S0=S0,
-        K=K,
-        sigma=sigma,
-        r=r,
-        T=T,
-        strike_basis="window",
-        strike_quantile=0.60,
-        n_obs=252,
-        price_source="snapshot",
-        price_source_detail="synthetic",
-        r_source="user override",
-        mu_daily=0.0,
-        sigma_daily=sigma / math.sqrt(252),
-        first_obs=d,
-        last_obs=d,
-        k_first_obs=d,
-        k_last_obs=d,
-        k_n_obs=252,
-    )
-
+from src.params import build_inputs
+from tests.helpers import make_inputs
 
 PARAM_SETS = {
     "ATM": make_inputs(S0=100.0, K=100.0, r=0.05, sigma=0.20, T=1.0),
