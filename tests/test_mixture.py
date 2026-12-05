@@ -276,3 +276,85 @@ def test_end_to_end_aapl_snapshot(offline):
     assert table["n"].tolist() == [1_000, 5_000, 10_000, 50_000, 100_000]
     assert "abs_error_vs_benchmark" in table.columns
     assert table["estimate"].iloc[-1] == pytest.approx(res.call.price)
+
+
+# --- step 6 helpers --------------------------------------------------------------
+
+
+def test_delta_bic_and_annual_vols():
+    fit = make_fit(0.7, (0.0, 0.0), (0.01, 0.03))
+    assert fit.delta_bic == pytest.approx(1.0)
+    assert fit.annual_vols == pytest.approx((0.01 * math.sqrt(252), 0.03 * math.sqrt(252)))
+
+
+@pytest.mark.parametrize("r,T", [(0.04, 1.0), (0.0, 0.5), (0.07, 5.0)])
+def test_expected_terminal_price_equals_forward(r, T):
+    rn = mixture.risk_neutral_params(make_fit(0.85, (0.0006, -0.002), (0.011, 0.024)), r, T)
+    assert mixture.expected_terminal_price(100.0, rn) == pytest.approx(
+        100.0 * math.exp(r * T), rel=1e-12
+    )
+
+
+def test_smile_flat_for_degenerate_mixture():
+    s = 0.015
+    rn = mixture.risk_neutral_params(make_fit(0.6, (0.0003, 0.0003), (s, s)), 0.04, 1.0)
+    smile = mixture.implied_vol_smile(100.0, 0.04, 1.0, rn)
+    assert len(smile) == len(mixture.SMILE_MONEYNESS) == 41
+    assert smile["moneyness"].iloc[0] == pytest.approx(0.6)
+    assert smile["moneyness"].iloc[-1] == pytest.approx(1.4)
+    np.testing.assert_allclose(smile["implied_vol"], s * math.sqrt(252), rtol=1e-6)
+
+
+def test_smile_curves_for_fat_tailed_mixture():
+    rn = mixture.risk_neutral_params(make_fit(0.85, (0.0006, -0.002), (0.011, 0.03)), 0.04, 0.5)
+    iv = mixture.implied_vol_smile(100.0, 0.04, 0.5, rn)["implied_vol"].to_numpy()
+    assert np.isfinite(iv).all()
+    atm = iv[np.argmin(np.abs(mixture.SMILE_MONEYNESS - 1.0))]
+    assert iv[0] > atm  # downside wing above the money: a skew/smile, not flat
+    assert np.ptp(iv) > 0.01
+
+
+def test_smile_rejects_bad_moneyness():
+    rn = mixture.risk_neutral_params(make_fit(0.6, (0.0, 0.0), (0.01, 0.02)), 0.04, 1.0)
+    with pytest.raises(ValueError):
+        mixture.implied_vol_smile(100.0, 0.04, 1.0, rn, moneyness=[0.0, 1.0])
+
+
+def test_paths_frame_has_regimes(synthetic_result):
+    res = synthetic_result
+    frame = mixture.paths_frame(res, rows=10)
+    assert len(frame) == 10
+    assert list(frame["path"]) == list(range(1, 11))
+    expected = np.where(res.labels[:10] == 1, "Calm", "Turbulent")
+    assert list(frame["regime"]) == list(expected)
+    np.testing.assert_array_equal(frame["S_T"], res.S_T[:10])
+    np.testing.assert_allclose(frame["discounted_put"], res.discounted_put_payoffs[:10])
+    assert len(mixture.paths_frame(res)) == res.n
+
+
+def test_model_comparison_and_takeaways(synthetic_result):
+    g = gbm.price_gbm(INPUTS)
+    m = synthetic_result
+    t = mixture.model_comparison(g, m)
+    assert list(t["option"]) == ["Call", "Put"]
+    assert list(t.columns) == mixture.COMPARISON_COLUMNS
+    call = t.iloc[0]
+    assert call["diff"] == pytest.approx(m.call.price - g.call.price)
+    assert call["diff_pct"] == pytest.approx(call["diff"] / g.call.price)
+    assert call["black_scholes"] == pytest.approx(g.bs_call)
+
+    bullets = mixture.key_takeaways(INPUTS, g, m)
+    assert 3 <= len(bullets) <= 4
+    text = " ".join(bullets)
+    assert "nan" not in text.lower()
+    assert f"${m.put.price:,.2f}" in text and f"${g.put.price:,.2f}" in text
+    assert "Put-call parity" in text
+
+
+def test_takeaways_for_worthless_put():
+    inputs = make_inputs(S0=250.0, K=3.0, r=0.04, sigma=0.2, T=1.0)
+    g = gbm.price_gbm(inputs, n=20_000)
+    m = mixture.price_mixture(inputs, returns=RETURNS, n=20_000)
+    bullets = mixture.key_takeaways(inputs, g, m)
+    assert any("essentially zero" in b for b in bullets)
+    assert "nan" not in " ".join(bullets).lower()

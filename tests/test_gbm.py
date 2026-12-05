@@ -141,3 +141,13 @@ def test_end_to_end_aapl_snapshot(offline):
     assert again.call == res.call
     assert again.put == res.put
     np.testing.assert_array_equal(again.S_T, res.S_T)
+
+
+def test_paths_frame_columns_and_values():
+    res = gbm.price_gbm(make_inputs(S0=100.0, K=100.0, r=0.03, sigma=0.2, T=1.0), n=1_000)
+    frame = gbm.paths_frame(res, rows=10)
+    assert list(frame.columns) == gbm.PATH_COLUMNS
+    assert len(frame) == 10 and frame["path"].iloc[0] == 1
+    np.testing.assert_array_equal(frame["Z"], res.Z[:10])
+    np.testing.assert_allclose(frame["discounted_call"], res.discount_factor * res.call_payoff[:10])
+    assert len(gbm.paths_frame(res)) == 1_000

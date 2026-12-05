@@ -16,6 +16,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 
 from src.analytics import MCEstimate, black_scholes, mc_estimate, parity_gap
 from src.params import PricingInputs
@@ -132,4 +133,32 @@ def price_gbm(
         z_std=float(Z.std(ddof=1)),
         discounted_mean_ST=discounted_mean_st,
         martingale_error=discounted_mean_st - S0,
+    )
+
+
+PATH_COLUMNS = [
+    "path",
+    "Z",
+    "S_T",
+    "call_payoff",
+    "put_payoff",
+    "discounted_call",
+    "discounted_put",
+]
+
+
+def paths_frame(result: GBMResult, rows: int | None = None) -> pd.DataFrame:
+    """Simulated paths as a table (path number from 1), optionally the first ``rows``."""
+    k = result.n if rows is None else min(int(rows), result.n)
+    return pd.DataFrame(
+        {
+            "path": np.arange(1, k + 1),
+            "Z": result.Z[:k],
+            "S_T": result.S_T[:k],
+            "call_payoff": result.call_payoff[:k],
+            "put_payoff": result.put_payoff[:k],
+            "discounted_call": result.discounted_call_payoffs[:k],
+            "discounted_put": result.discounted_put_payoffs[:k],
+        },
+        columns=PATH_COLUMNS,
     )
