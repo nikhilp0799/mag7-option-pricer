@@ -42,7 +42,7 @@ def test_all_tabs_exist(app):
 
 
 def test_six_metrics_render(app):
-    labels = [m.label for m in app.metric]
+    labels = [m.label for m in app.tabs[0].metric]
     assert len(labels) == 6
     assert labels[0] == "Spot S0"
     assert labels[1] == "Strike K (60th pct)"
@@ -59,7 +59,7 @@ def test_change_ticker_to_tsla(app):
     app.selectbox(key="ticker").select("TSLA").run()
     assert not app.exception
     assert not app.error
-    assert len(app.metric) == 6
+    assert len(app.tabs[0].metric) == 6
 
 
 def test_start_after_end_shows_error(app):
@@ -89,3 +89,46 @@ def test_rate_override(app):
     assert not app.exception
     r_metric = next(m for m in app.metric if m.label == "Risk-free r")
     assert r_metric.value == "5.50%"
+
+
+def _headings(at) -> str:
+    return " ".join(h.value for h in [*at.header, *at.subheader])
+
+
+def test_simulation_tabs_render_with_key_headings(app):
+    assert not app.exception
+    assert not app.error
+    heads = _headings(app)
+    for phrase in (
+        "Generate 100,000",
+        "Geometric Brownian Motion",
+        "two-component normal mixture",
+        "Convergence",
+        "GBM vs Mixture comparison",
+    ):
+        assert phrase in heads, phrase
+    infos = " ".join(_texts(app.info))
+    assert "Coming in step 6" not in infos
+    labels = [m.label for m in app.metric]
+    assert "Call price (GBM Monte Carlo)" in labels
+    assert "Put price (mixture Monte Carlo)" in labels
+    md = " ".join(_texts(app.markdown))
+    assert "Validation checks" in md
+    assert "Key takeaways" in md
+    assert "⚠️" not in md  # every check passes on the default inputs
+
+
+def test_full_basis_shows_zero_variance_info(app):
+    app.radio(key="strike_basis").set_value("Full history up to End Date").run()
+    assert not app.exception
+    assert not app.error
+    infos = _texts(app.info)
+    assert any("collapses to zero width" in t for t in infos)
+
+
+def test_n_10000_runs(app):
+    app.selectbox(key="n").select(10_000).run()
+    assert not app.exception
+    assert not app.error
+    n_metric = next(m for m in app.metric if m.label == "N (simulations)")
+    assert n_metric.value == "10,000"

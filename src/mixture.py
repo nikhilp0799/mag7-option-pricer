@@ -39,11 +39,18 @@ from scipy.special import logsumexp
 from scipy.stats import norm
 from sklearn.mixture import GaussianMixture
 
-from src.analytics import MCEstimate, implied_volatility, mc_estimate, parity_gap
+from src.analytics import (
+    MCEstimate,
+    implied_volatility,
+    mc_estimate,
+    parity_gap,
+    tail_probabilities,
+)
 from src.data import DataSource, load_prices
 from src.gbm import (
     DEFAULT_N_PATHS,
     DEFAULT_SEED,
+    GBMResult,
     compute_payoffs,
     discount,
     generate_standard_normals,
@@ -52,6 +59,7 @@ from src.params import TRADING_DAYS, PricingInputs, log_returns
 
 MIN_RETURNS = 10
 MIN_WEIGHT = 0.02
+REGIME_NAMES = ("Calm", "Turbulent")
 N_INIT = 10
 EM_TOL = 1e-8
 EM_MAX_ITER = 2_000
@@ -83,6 +91,16 @@ class MixtureFit:
     @property
     def bic_prefers_mixture(self) -> bool:
         return self.bic_2 < self.bic_1
+
+    @property
+    def delta_bic(self) -> float:
+        """BIC(1) - BIC(2): positive favours the mixture; > 10 is strong evidence."""
+        return self.bic_1 - self.bic_2
+
+    @property
+    def annual_vols(self) -> tuple[float, float]:
+        """Component daily stds annualised with sqrt(252)."""
+        return tuple(s * math.sqrt(TRADING_DAYS) for s in self.stds_daily)
 
     def pdf(self, x) -> np.ndarray:
         """Fitted daily log-return density sum_i p_i phi(x; m_i, s_i)."""
@@ -190,6 +208,14 @@ def risk_neutral_params(
         shift_c=c,
         D=D,
     )
+
+
+def expected_terminal_price(S0: float, rn: RNMixture) -> float:
+    """Analytic E[S_T] = S0 sum_i p_i exp(mu_i + v_i^2 / 2) (equals S0 e^{rT})."""
+    p = np.asarray(rn.weights, dtype=float)
+    mu = np.asarray(rn.means, dtype=float)
+    v = np.asarray(rn.stds, dtype=float)
+    return float(S0 * math.exp(logsumexp(mu + 0.5 * v**2, b=p)))
 
 
 # --- step 5: closed form -----------------------------------------------------
@@ -310,7 +336,11 @@ def _collect_warnings(
             )
     for kind, iv in (("call", iv_call), ("put", iv_put)):
         if not math.isfinite(iv):
-            out.append(f"Black-Scholes implied vol of the mixture {kind} could not be solved.")
+            out.append(
+                f"Black-Scholes implied vol of the mixture {kind} could not be solved: its "
+                "price has no measurable time value (the option is deep in or out of the "
+                "money), so no single sigma is identified."
+            )
     return out
 
 
@@ -378,3 +408,202 @@ def price_mixture(
         implied_vol_put=iv_put,
         warnings=_collect_warnings(fit, call_payoff, put_payoff, iv_call, iv_put),
     )
+
+
+def paths_frame(result: MixtureResult, rows: int | None = None) -> pd.DataFrame:
+    """Simulated mixture paths as a table, with each path's regime name."""
+    k = result.n if rows is None else min(int(rows), result.n)
+    labels = result.labels[:k]
+    return pd.DataFrame(
+        {
+            "path": np.arange(1, k + 1),
+            "regime": np.where(labels == 1, REGIME_NAMES[0], REGIME_NAMES[1]),
+            "Z": result.Z[:k],
+            "S_T": result.S_T[:k],
+            "call_payoff": result.call_payoff[:k],
+            "put_payoff": result.put_payoff[:k],
+            "discounted_call": result.discounted_call_payoffs[:k],
+            "discounted_put": result.discounted_put_payoffs[:k],
+        }
+    )
+
+
+# --- implied-volatility smile ----------------------------------------------------
+
+SMILE_MONEYNESS = np.linspace(0.6, 1.4, 41)
+
+
+def implied_vol_smile(
+    S0: float, r: float, T: float, rn: RNMixture, moneyness=SMILE_MONEYNESS
+) -> pd.DataFrame:
+    """Black-Scholes implied vol of the closed-form mixture price across strikes.
+
+    For each K = m * S0 the out-of-the-money option is inverted (put below the
+    forward S0 e^{rT}, call above): its price is mostly time value, so the
+    inversion is well conditioned. Closed-form prices satisfy parity exactly,
+    so the call and put give the same implied vol in theory.
+    Columns: moneyness, strike, call, put, implied_vol (NaN where no root).
+    """
+    m = np.asarray(moneyness, dtype=float)
+    if m.ndim != 1 or m.size == 0 or (m <= 0).any():
+        raise ValueError("moneyness must be a non-empty 1-D array of positive values.")
+    forward = S0 * math.exp(r * T)
+    rows = []
+    for k_over_s in m:
+        K = float(k_over_s * S0)
+        call, put = mixture_closed_form(S0, K, r, T, rn)
+        kind, price = ("put", put) if K < forward else ("call", call)
+        rows.append(
+            {
+                "moneyness": float(k_over_s),
+                "strike": K,
+                "call": call,
+                "put": put,
+                "implied_vol": implied_volatility(price, S0, K, r, T, kind=kind),
+            }
+        )
+    return pd.DataFrame(rows, columns=["moneyness", "strike", "call", "put", "implied_vol"])
+
+
+# --- comparison with GBM -------------------------------------------------------
+
+COMPARISON_COLUMNS = [
+    "option",
+    "gbm_mc",
+    "gbm_ci_low",
+    "gbm_ci_high",
+    "black_scholes",
+    "mix_mc",
+    "mix_ci_low",
+    "mix_ci_high",
+    "mix_closed_form",
+    "diff",
+    "diff_pct",
+]
+MIN_PRICE_FOR_PCT = 1e-6  # below this a % difference is meaningless
+
+
+def model_comparison(gbm: GBMResult, mix: MixtureResult) -> pd.DataFrame:
+    """Call and put under both models; diff = mixture MC - GBM MC (and as % of GBM)."""
+    rows = []
+    for option, g, bs, x, cf in (
+        ("Call", gbm.call, gbm.bs_call, mix.call, mix.cf_call),
+        ("Put", gbm.put, gbm.bs_put, mix.put, mix.cf_put),
+    ):
+        diff = x.price - g.price
+        rows.append(
+            {
+                "option": option,
+                "gbm_mc": g.price,
+                "gbm_ci_low": g.ci_low,
+                "gbm_ci_high": g.ci_high,
+                "black_scholes": bs,
+                "mix_mc": x.price,
+                "mix_ci_low": x.ci_low,
+                "mix_ci_high": x.ci_high,
+                "mix_closed_form": cf,
+                "diff": diff,
+                "diff_pct": diff / g.price if g.price > MIN_PRICE_FOR_PCT else float("nan"),
+            }
+        )
+    return pd.DataFrame(rows, columns=COMPARISON_COLUMNS)
+
+
+def _max_abs_z(pairs) -> float:
+    zs = [abs(est.price - bench) / est.std_error for est, bench in pairs if est.std_error > 0]
+    return max(zs) if zs else float("nan")
+
+
+def _mean_positive(x: np.ndarray) -> float:
+    pos = x[x > 0]
+    return float(pos.mean()) if pos.size else 0.0
+
+
+def key_takeaways(inputs: PricingInputs, gbm: GBMResult, mix: MixtureResult) -> list[str]:
+    """Three or four plain-English conclusions, built only from the results."""
+    table = model_comparison(gbm, mix).set_index("option")
+    w_turb = mix.fit.weights[1]
+    vol_turb = mix.fit.annual_vols[1]
+    regime = f"the turbulent regime ({w_turb:.0%} weight, {vol_turb:.0%} annualised vol)"
+    deep = "P(S_T < 0.6·S0)"
+    deep_g = tail_probabilities(gbm.S_T, inputs.S0)[deep]
+    deep_m = tail_probabilities(mix.S_T, inputs.S0)[deep]
+    itm_g = float(np.mean(gbm.S_T < inputs.K))
+    itm_m = float(np.mean(mix.S_T < inputs.K))
+    out: list[str] = []
+
+    put = table.loc["Put"]
+    if math.isnan(put["diff_pct"]):
+        out.append(
+            f"Both models price the put at essentially zero (GBM ${put['gbm_mc']:,.4f}, mixture "
+            f"${put['mix_mc']:,.4f}) because the strike is far below spot "
+            f"(S0/K = {inputs.moneyness:.2f}), so almost no path finishes below K."
+        )
+    elif put["diff"] > 0:
+        pay_g, pay_m = _mean_positive(gbm.put_payoff), _mean_positive(mix.put_payoff)
+        how = (
+            f"puts that pay off pay ${pay_m:,.2f} on average vs ${pay_g:,.2f}, even though the "
+            f"put finishes in the money less often ({itm_m:.1%} vs {itm_g:.1%})"
+            if itm_m <= itm_g
+            else f"the put also finishes in the money more often ({itm_m:.1%} vs {itm_g:.1%})"
+        )
+        out.append(
+            f"The mixture prices the put {put['diff_pct']:.0%} higher than GBM "
+            f"(${put['mix_mc']:,.2f} vs ${put['gbm_mc']:,.2f}) because {regime} fattens the "
+            f"far left tail: {deep} is {deep_m:.1%} vs {deep_g:.1%} under GBM, so {how}."
+        )
+    else:
+        out.append(
+            f"The mixture prices the put {abs(put['diff_pct']):.0%} lower than GBM "
+            f"(${put['mix_mc']:,.2f} vs ${put['gbm_mc']:,.2f}): its calm regime keeps more "
+            f"paths near S0, so fewer finish below K ({itm_m:.1%} vs {itm_g:.1%}), and "
+            f"{regime} does not make up the difference ({deep} is {deep_m:.1%} vs "
+            f"{deep_g:.1%})."
+        )
+
+    call = table.loc["Call"]
+    d_call = mix.cf_call - gbm.bs_call
+    d_put = mix.cf_put - gbm.bs_put
+    if math.isnan(call["diff_pct"]):
+        out.append(
+            f"Both models price the call at essentially zero (S0/K = {inputs.moneyness:.2f})."
+        )
+    else:
+        out.append(
+            "Put-call parity ties the two prices together: both models have the same forward "
+            "S0·e^(rT), so the call must move by the same dollar amount as the put (exact "
+            f"prices: call {d_call:+,.2f}, put {d_put:+,.2f}; Monte Carlo: call "
+            f"{call['diff']:+,.2f}, put {put['diff']:+,.2f}). On a ${call['gbm_mc']:,.2f} call "
+            f"that is only {call['diff_pct']:+.1%}."
+        )
+
+    iv = mix.implied_vol_call
+    if math.isfinite(iv):
+        gap = iv - inputs.sigma
+        out.append(
+            f"Inverting the mixture price at K gives a Black-Scholes implied vol of {iv:.1%} "
+            f"against the historical σ of {inputs.sigma:.1%}: to reproduce the mixture price, "
+            f"GBM would need σ {abs(gap) * 100:.1f} vol points "
+            f"{'higher' if gap > 0 else 'lower'}."
+        )
+
+    max_z = _max_abs_z(
+        [
+            (gbm.call, gbm.bs_call),
+            (gbm.put, gbm.bs_put),
+            (mix.call, mix.cf_call),
+            (mix.put, mix.cf_put),
+        ]
+    )
+    if math.isfinite(max_z):
+        verdict = (
+            "inside their 95% confidence intervals"
+            if max_z <= 1.96
+            else "close to them, though at least one lies outside its 95% CI (expected "
+            "about 1 time in 20 per price)"
+        )
+        out.append(
+            f"With N = {gbm.n:,} paths every Monte Carlo price sits within {max_z:.1f} "
+            f"standard errors of its closed-form benchmark, {verdict}."
+        )
+    return out

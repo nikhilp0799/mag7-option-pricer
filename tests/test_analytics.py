@@ -203,3 +203,134 @@ def test_return_summary_values():
 def test_return_summary_rejects_tiny_sample():
     with pytest.raises(ValueError):
         analytics.return_summary([0.01, 0.02])
+
+
+# --- binning -------------------------------------------------------------------
+
+DRAWS = np.random.default_rng(7).standard_normal(100_000)
+
+
+def test_binned_density_integrates_to_one():
+    h = analytics.binned_histogram(DRAWS, bins=100)
+    assert len(h.heights) == 100 and len(h.edges) == 101
+    assert np.sum(h.heights * h.widths) == pytest.approx(1.0, abs=1e-12)
+    assert h.coverage == pytest.approx(1.0)
+    # The density matches the N(0, 1) pdf near the centre.
+    centre = np.argmin(np.abs(h.centers))
+    assert h.heights[centre] == pytest.approx(norm.pdf(0.0), rel=0.05)
+
+
+def test_binned_density_with_clip_integrates_to_coverage():
+    h = analytics.binned_histogram(DRAWS, bins=80, clip=(0.001, 0.999))
+    area = np.sum(h.heights * h.widths)
+    assert area == pytest.approx(h.coverage, abs=1e-12)
+    assert 0.997 <= h.coverage <= 0.999
+
+
+def test_binned_probability_and_count_norms():
+    x = np.array([0.0, 0.1, 0.2, 0.9, 1.0])
+    h = analytics.binned_histogram(x, edges=np.array([0.0, 0.5, 1.0]), norm="count")
+    assert list(h.counts) == [3, 2] and list(h.heights) == [3.0, 2.0]
+    p = analytics.binned_histogram(x, edges=np.array([0.0, 0.5, 1.0]), norm="probability")
+    assert list(p.heights) == pytest.approx([0.6, 0.4])
+    assert list(p.centers) == pytest.approx([0.25, 0.75])
+
+
+def test_bin_edges_are_common_across_samples():
+    a, b = DRAWS, 2.0 + 3.0 * DRAWS
+    edges = analytics.bin_edges(a, b, bins=50)
+    assert edges[0] == pytest.approx(min(a.min(), b.min()))
+    assert edges[-1] == pytest.approx(max(a.max(), b.max()))
+    ha = analytics.binned_histogram(a, edges=edges)
+    hb = analytics.binned_histogram(b, edges=edges)
+    np.testing.assert_array_equal(ha.edges, hb.edges)
+
+
+def test_binning_constant_data_and_bad_arguments():
+    h = analytics.binned_histogram(np.full(10, 5.0), bins=10)
+    assert h.counts.sum() == 10
+    with pytest.raises(ValueError):
+        analytics.binned_histogram(DRAWS, bins=analytics.MAX_BINS + 1)
+    with pytest.raises(ValueError):
+        analytics.binned_histogram([np.nan, np.inf])
+    with pytest.raises(ValueError):
+        analytics.binned_histogram(DRAWS, norm="percent")
+    with pytest.raises(ValueError):
+        analytics.bin_edges(DRAWS, clip=(0.9, 0.1))
+
+
+# --- terminal-price summaries --------------------------------------------------
+
+
+def test_terminal_summary_values():
+    s = np.arange(1.0, 101.0)  # 1..100
+    out = analytics.terminal_summary(s, K=80.0)
+    assert out["mean"] == pytest.approx(50.5)
+    assert out["median"] == pytest.approx(50.5)
+    assert out["p05"] == pytest.approx(np.quantile(s, 0.05))
+    assert out["p95"] == pytest.approx(np.quantile(s, 0.95))
+    assert out["prob_above_strike"] == pytest.approx(0.20)
+
+
+def test_tail_probabilities():
+    s = np.array([50.0, 70.0, 90.0, 100.0, 110.0, 150.0, 200.0, 95.0, 85.0, 79.0])
+    out = analytics.tail_probabilities(s, S0=100.0)
+    assert list(out) == ["P(S_T < 0.8·S0)", "P(S_T < 0.6·S0)", "P(S_T > 1.4·S0)"]
+    assert out["P(S_T < 0.8·S0)"] == pytest.approx(0.3)  # 50, 70, 79
+    assert out["P(S_T < 0.6·S0)"] == pytest.approx(0.1)  # 50
+    assert out["P(S_T > 1.4·S0)"] == pytest.approx(0.2)  # 150, 200
+    with pytest.raises(ValueError):
+        analytics.tail_probabilities(s, 100.0, levels=[("=", 1.0)])
+
+
+def test_zero_payoff_share_and_forward():
+    assert analytics.zero_payoff_share([0.0, 0.0, 1.0, 2.0]) == pytest.approx(0.5)
+    assert analytics.forward_price(100.0, 0.05, 2.0) == pytest.approx(100 * math.exp(0.1))
+
+
+# --- benchmark comparison and validation ----------------------------------------
+
+
+def _est(price: float, se: float) -> MCEstimate:
+    return MCEstimate(price, se, price - 1.96 * se, price + 1.96 * se, 10_000, 0.95)
+
+
+def test_benchmark_comparison_rows_and_zero_se():
+    t = analytics.benchmark_comparison(
+        {"Call": (_est(10.2, 0.1), 10.0), "Put": (_est(0.0, 0.0), 1e-12)}
+    )
+    assert list(t.columns) == analytics.BENCHMARK_COLUMNS
+    call, put = t.iloc[0], t.iloc[1]
+    assert call["error"] == pytest.approx(0.2)
+    assert call["z_score"] == pytest.approx(2.0)
+    assert math.isnan(put["z_score"])
+
+
+def test_validation_checks_pass_and_fail():
+    ok = analytics.validation_checks(
+        _est(10.0, 0.05), _est(5.0, 0.05), 10.02, 4.99, 0.1, 100.2, 100.0
+    )
+    assert [c.passed for c in ok] == [True, True, True, True]
+    assert "Black-Scholes call" in ok[0].label
+
+    bad = analytics.validation_checks(
+        _est(10.0, 0.05), _est(5.0, 0.05), 11.0, 4.0, 1.0, 101.0, 100.0, benchmark_name="CF"
+    )
+    assert [c.passed for c in bad] == [False, False, False, False]
+    assert bad[0].label.startswith("CF call")
+
+
+def test_validation_zero_variance_is_not_a_failure():
+    checks = analytics.validation_checks(
+        _est(90.0, 0.1), _est(0.0, 0.0), 90.05, 1e-30, 0.0, 100.0, 100.0
+    )
+    put_check = checks[1]
+    assert put_check.passed
+    assert "zero width" in put_check.detail
+
+
+def test_implied_vol_nan_without_time_value():
+    # A deep in-the-money call priced at its lowest-vol value: sigma is not identified.
+    S0, K, r, T = 250.0, 3.0, 0.04, 1.0
+    call, _ = analytics.black_scholes(S0, K, r, 1e-4, T)
+    assert math.isnan(analytics.implied_volatility(call, S0, K, r, T, "call"))
