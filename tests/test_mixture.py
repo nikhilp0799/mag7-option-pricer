@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src import data, gbm, mixture
+from src import analytics, data, gbm, mixture
 from src.analytics import black_scholes, convergence_table, implied_volatility, mc_estimate
 from src.data import DataSource
 from src.mixture import MixtureFit
@@ -105,10 +105,22 @@ def test_fit_rejects_tiny_or_constant_samples():
 # --- steps 2-3: risk-neutral params ------------------------------------------
 
 
+METHODS = list(mixture.DRIFT_METHODS)
+
+
+def test_default_drift_method_is_equal():
+    assert mixture.DEFAULT_DRIFT_METHOD == "equal"
+    rn = mixture.risk_neutral_params(make_fit(0.8, TRUE_M, TRUE_S), 0.04, 1.0)
+    assert rn.drift_method == "equal"
+    with pytest.raises(ValueError):
+        mixture.risk_neutral_params(make_fit(0.8, TRUE_M, TRUE_S), 0.04, 1.0, drift_method="x")
+
+
+@pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("r,T", [(0.04, 1.0), (0.0, 0.25), (0.08, 3.0), (-0.01, 0.5), (0.05, 10.0)])
-def test_risk_neutral_martingale_exact(r, T):
+def test_risk_neutral_martingale_exact(r, T, method):
     fit = make_fit(0.8, TRUE_M, TRUE_S)
-    rn = mixture.risk_neutral_params(fit, r, T)
+    rn = mixture.risk_neutral_params(fit, r, T, drift_method=method)
     S0 = 123.0
     p, mu, v = map(np.asarray, (rn.weights, rn.means, rn.stds))
     expected_st = S0 * np.sum(p * np.exp(mu + 0.5 * v**2))
@@ -117,24 +129,95 @@ def test_risk_neutral_martingale_exact(r, T):
 
 def test_shift_preserves_spread_and_vols():
     fit = make_fit(0.8, TRUE_M, TRUE_S)
-    rn = mixture.risk_neutral_params(fit, 0.04, 2.0)
+    rn = mixture.risk_neutral_params(fit, 0.04, 2.0, drift_method="shift")
     D = 252 * 2.0
     assert rn.D == D
     assert rn.means[1] - rn.means[0] == pytest.approx((TRUE_M[1] - TRUE_M[0]) * D, rel=1e-12)
     assert rn.stds == pytest.approx(tuple(s * math.sqrt(D) for s in TRUE_S), rel=1e-12)
     assert rn.weights == fit.weights
     assert rn.means[0] == pytest.approx(TRUE_M[0] * D + rn.shift_c)
+    assert rn.drift_method == "shift"
+    assert rn.drift_adjustments == pytest.approx((rn.shift_c, rn.shift_c))
+
+
+# --- per-regime martingale ("equal", the default) -------------------------------
+
+
+@pytest.mark.parametrize("r,T", [(0.04, 1.0), (0.0, 0.25), (0.08, 3.0), (0.05, 10.0)])
+def test_equal_each_component_forward_is_risk_free(r, T):
+    S0 = 123.0
+    rn = mixture.risk_neutral_params(make_fit(0.8, TRUE_M, TRUE_S), r, T, drift_method="equal")
+    for fwd in rn.forwards(S0):
+        assert fwd == pytest.approx(S0 * math.exp(r * T), rel=1e-10, abs=1e-10)
+    assert mixture.expected_terminal_price(S0, rn) == pytest.approx(S0 * math.exp(r * T), rel=1e-10)
+    D = 252 * T
+    assert rn.stds == pytest.approx(tuple(s * math.sqrt(D) for s in TRUE_S), rel=1e-12)
+    assert math.isnan(rn.shift_c)
+    for adj, m, mu in zip(rn.drift_adjustments, TRUE_M, rn.means, strict=True):
+        assert adj == pytest.approx(mu - m * D)
+
+
+def test_equal_ignores_historical_means():
+    def rn(means, method):
+        return mixture.risk_neutral_params(
+            make_fit(0.8, means, TRUE_S), 0.04, 1.0, drift_method=method
+        )
+
+    assert rn((0.0, 0.0), "equal").means == rn((0.01, -0.02), "equal").means
+    assert rn((0.01, -0.02), "shift").means != rn((0.01, -0.02), "equal").means
+
+
+@pytest.mark.parametrize("K", [60.0, 100.0, 150.0])
+def test_equal_closed_form_put_call_parity(K):
+    S0, r, T = 100.0, 0.045, 1.5
+    rn = mixture.risk_neutral_params(make_fit(0.75, TRUE_M, TRUE_S), r, T, drift_method="equal")
+    call, put = mixture.mixture_closed_form(S0, K, r, T, rn)
+    assert call - put == pytest.approx(S0 - K * math.exp(-r * T), abs=1e-8)
+
+
+def test_equal_mc_matches_closed_form(synthetic_result):
+    res = synthetic_result
+    assert res.drift_method == "equal" and res.rn.drift_method == "equal"
+    assert abs(res.call.price - res.cf_call) < 4 * res.call.std_error
+    assert abs(res.put.price - res.cf_put) < 4 * res.put.std_error
+
+
+def test_shift_mc_matches_closed_form():
+    res = mixture.price_mixture(INPUTS, returns=RETURNS, drift_method="shift")
+    assert res.drift_method == "shift"
+    assert abs(res.call.price - res.cf_call) < 4 * res.call.std_error
+    assert abs(res.put.price - res.cf_put) < 4 * res.put.std_error
+
+
+def test_drift_spread_warning_only_under_shift():
+    # Historical regime means far apart: 0.9% vs -0.3% a day, over D = 252 days.
+    returns = np.where(
+        np.random.default_rng(11).random(4_000) < 0.8,
+        np.random.default_rng(12).normal(-0.003, 0.012, 4_000),
+        np.random.default_rng(13).normal(0.009, 0.035, 4_000),
+    )
+    shift = mixture.price_mixture(INPUTS, returns=returns, n=5_000, drift_method="shift")
+    assert shift.rn.mean_spread > max(shift.rn.stds)
+    assert any("drift spread dominates" in w for w in shift.warnings)
+    equal = mixture.price_mixture(INPUTS, returns=returns, n=5_000, drift_method="equal")
+    assert not any("drift spread" in w for w in equal.warnings)
+
+
+def test_bad_drift_method_rejected():
+    with pytest.raises(ValueError):
+        mixture.price_mixture(INPUTS, returns=RETURNS, n=1_000, drift_method="median")
 
 
 # --- step 5: closed form -----------------------------------------------------
 
 
+@pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("K", [70.0, 100.0, 140.0])
 @pytest.mark.parametrize("T", [0.25, 1.0, 4.0])
-def test_degenerate_mixture_equals_black_scholes(K, T):
+def test_degenerate_mixture_equals_black_scholes(K, T, method):
     s, r, S0 = 0.012, 0.035, 100.0
     fit = make_fit(0.6, (0.0003, 0.0003), (s, s))
-    rn = mixture.risk_neutral_params(fit, r, T)
+    rn = mixture.risk_neutral_params(fit, r, T, drift_method=method)
     cf_call, cf_put = mixture.mixture_closed_form(S0, K, r, T, rn)
     bs_call, bs_put = black_scholes(S0, K, r, s * math.sqrt(252), T)
     assert cf_call == pytest.approx(bs_call, abs=1e-8)
@@ -144,7 +227,7 @@ def test_degenerate_mixture_equals_black_scholes(K, T):
 @pytest.mark.parametrize("K", [60.0, 100.0, 150.0])
 def test_closed_form_put_call_parity(K):
     S0, r, T = 100.0, 0.045, 1.5
-    rn = mixture.risk_neutral_params(make_fit(0.75, TRUE_M, TRUE_S), r, T)
+    rn = mixture.risk_neutral_params(make_fit(0.75, TRUE_M, TRUE_S), r, T, drift_method="shift")
     call, put = mixture.mixture_closed_form(S0, K, r, T, rn)
     assert call - put == pytest.approx(S0 - K * math.exp(-r * T), abs=1e-8)
 
@@ -287,9 +370,11 @@ def test_delta_bic_and_annual_vols():
     assert fit.annual_vols == pytest.approx((0.01 * math.sqrt(252), 0.03 * math.sqrt(252)))
 
 
+@pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("r,T", [(0.04, 1.0), (0.0, 0.5), (0.07, 5.0)])
-def test_expected_terminal_price_equals_forward(r, T):
-    rn = mixture.risk_neutral_params(make_fit(0.85, (0.0006, -0.002), (0.011, 0.024)), r, T)
+def test_expected_terminal_price_equals_forward(r, T, method):
+    fit = make_fit(0.85, (0.0006, -0.002), (0.011, 0.024))
+    rn = mixture.risk_neutral_params(fit, r, T, drift_method=method)
     assert mixture.expected_terminal_price(100.0, rn) == pytest.approx(
         100.0 * math.exp(r * T), rel=1e-12
     )
@@ -358,3 +443,18 @@ def test_takeaways_for_worthless_put():
     bullets = mixture.key_takeaways(inputs, g, m)
     assert any("essentially zero" in b for b in bullets)
     assert "nan" not in " ".join(bullets).lower()
+
+
+def test_describe_tails_follows_the_numbers(synthetic_result):
+    g = gbm.price_gbm(INPUTS)
+    text = mixture.describe_tails(g, synthetic_result, INPUTS.S0)
+    assert "99.9th percentiles" in text
+    tails_g = analytics.tail_probabilities(g.S_T, INPUTS.S0)
+    tails_m = analytics.tail_probabilities(synthetic_result.S_T, INPUTS.S0)
+    fatter = [k for k in tails_g if tails_m[k] > tails_g[k]]
+    if len(fatter) == len(tails_g):
+        assert "fatter tails at every threshold" in text
+    elif fatter:
+        assert all(k in text for k in fatter)
+    else:
+        assert "less tail mass" in text

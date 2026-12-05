@@ -208,3 +208,18 @@ def test_rate_on_or_before_handles_missing_history():
     assert label == "snapshot"
     # Before the first ^IRX observation (1960) there is nothing: default.
     assert data.rate_on_or_before(history, label, "1950-01-03")[1] == "default"
+
+
+def test_snapshot_only_loaders_never_fetch(monkeypatch):
+    monkeypatch.delenv(data.OFFLINE_ENV_VAR, raising=False)
+
+    def _fail(symbol):
+        raise AssertionError("snapshot-only loader called yfinance")
+
+    monkeypatch.setattr(data, "_fetch_live", _fail)
+    df, source = data.load_snapshot_history("msft")
+    assert source.source == "snapshot" and source.snapshot_last_date == df.index[-1].date()
+    rates, label = data.load_snapshot_risk_free_history()
+    assert label == "snapshot" and not rates.empty
+    with pytest.raises(ValueError):
+        data.load_snapshot_history("IBM")

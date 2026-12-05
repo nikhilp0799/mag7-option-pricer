@@ -35,6 +35,7 @@ STRIKE_BASIS_OPTIONS = {
     "Full history up to End Date": "full",
 }
 CACHE_TTL = 3600
+DRIFT_OPTIONS = {label: method for method, label in mixture.DRIFT_METHODS.items()}
 TAB_LABELS = [
     "① Data & Parameters",
     "② GBM Monte Carlo",
@@ -122,10 +123,11 @@ def compute_mixture(
     r_override: float | None,
     n: int,
     seed: int,
+    drift_method: str = mixture.DEFAULT_DRIFT_METHOD,
 ) -> MixtureResult:
     inputs = compute_inputs(ticker, start, end, T, strike_basis, r_override)
     returns = compute_window(ticker, start, end)["LogReturn"].dropna()
-    return price_mixture(inputs, returns=returns, n=n, seed=seed)
+    return price_mixture(inputs, returns=returns, n=n, seed=seed, drift_method=drift_method)
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
@@ -138,9 +140,10 @@ def compute_smile(
     r_override: float | None,
     n: int,
     seed: int,
+    drift_method: str = mixture.DEFAULT_DRIFT_METHOD,
 ) -> pd.DataFrame:
     inputs = compute_inputs(ticker, start, end, T, strike_basis, r_override)
-    rn = compute_mixture(ticker, start, end, T, strike_basis, r_override, n, seed).rn
+    rn = compute_mixture(ticker, start, end, T, strike_basis, r_override, n, seed, drift_method).rn
     return mixture.implied_vol_smile(inputs.S0, inputs.r, inputs.T, rn)
 
 
@@ -237,6 +240,16 @@ def sidebar_inputs() -> dict:
                 key="r_pct",
             )
             r_override = round(float(r_pct) / 100.0, 10)
+        drift_label = st.radio(
+            "Mixture risk-neutral drift",
+            list(DRIFT_OPTIONS),
+            index=list(DRIFT_OPTIONS.values()).index(mixture.DEFAULT_DRIFT_METHOD),
+            key="drift_method",
+        )
+        st.caption(
+            "Per-regime: every regime grows at r, so the historical regime means are used only "
+            "for fitting. Common shift: keeps the historical gap between regime drifts."
+        )
         n = st.selectbox(
             "Simulations N",
             N_CHOICES,
@@ -258,6 +271,7 @@ def sidebar_inputs() -> dict:
         "r_override": r_override,
         "n": int(n),
         "seed": int(seed),
+        "drift_method": DRIFT_OPTIONS[drift_label],
     }
 
 
@@ -683,28 +697,60 @@ def render_mixture_tab(
         )
     )
 
+    equal = rn.drift_method == "equal"
     step(
         2,
         "Use the mixture as the risk-neutral stock-price distribution",
         f"Each path keeps one regime for the whole horizon of D = 252·T = {rn.D:g} trading "
-        "days; both means shift by the same c so the discounted price is a martingale.",
+        f"days. Risk-neutral drift: {mixture.DRIFT_METHODS[rn.drift_method]}.",
     )
     st.latex(
         r"X = \ln\frac{S_T}{S_0} \sim \sum_{i=1}^{2} p_i\,"
-        r"\mathcal{N}\!\big(m_i D + c,\ s_i^2 D\big), \qquad D = 252\,T"
+        r"\mathcal{N}\!\big(\mu_i,\ v_i^2\big), \qquad v_i = s_i\sqrt{D},\quad D = 252\,T"
     )
-    st.latex(
-        r"c = rT - \ln\sum_{i=1}^{2} p_i\, e^{\,m_i D + s_i^2 D/2}"
-        r"\quad\Longrightarrow\quad "
-        r"E[S_T] = S_0 \sum_{i=1}^{2} p_i\, e^{\mu_i + v_i^2/2} = S_0\, e^{rT}"
-    )
+    if equal:
+        st.latex(
+            r"\mu_i = rT - \tfrac{1}{2}v_i^2"
+            r"\quad\Longrightarrow\quad "
+            r"S_0\, e^{\mu_i + v_i^2/2} = S_0\, e^{rT}\ \text{for each } i"
+            r"\quad\Longrightarrow\quad "
+            r"E[S_T] = S_0 \sum_{i=1}^{2} p_i\, e^{\mu_i + v_i^2/2} = S_0\, e^{rT}"
+        )
+        st.markdown(
+            "**Why this choice.** Risk-neutral pricing must not depend on how fast the stock "
+            "happened to rise in the sample; GBM replaces the historical drift with r for the "
+            "same reason. Here each regime is given its own risk-neutral drift, so every regime "
+            "has forward S0·e^(rT) and the mixture is exactly risk-neutral. The historical "
+            "regime means are used only to fit the mixture: what carries over to pricing are "
+            "the regime **weights** and **volatilities**, a variance mixture with fatter tails "
+            "than a single lognormal. The alternative common shift (sidebar) keeps the "
+            "historical drift gap between regimes, which grows with T and can make the "
+            "distribution two-humped for stocks with a strong trend in one regime."
+        )
+    else:
+        st.latex(
+            r"\mu_i = m_i D + c,\qquad "
+            r"c = rT - \ln\sum_{i=1}^{2} p_i\, e^{\,m_i D + s_i^2 D/2}"
+            r"\quad\Longrightarrow\quad "
+            r"E[S_T] = S_0 \sum_{i=1}^{2} p_i\, e^{\mu_i + v_i^2/2} = S_0\, e^{rT}"
+        )
+        st.markdown(
+            "**Why this choice.** Both regime means are moved by the same constant c, so the "
+            "mixture as a whole is risk-neutral while the *historical* gap between the regime "
+            f"drifts, (m₂ − m₁)·D = {rn.means[1] - rn.means[0]:+.3f} here, is kept. The "
+            "regimes then have different forwards, and because that gap grows with T a "
+            "large historical drift difference can dominate the price. The per-regime "
+            "martingale (sidebar, recommended) removes this dependence on historical drift."
+        )
+    forwards = rn.forwards(inputs.S0)
     st.dataframe(
         pd.DataFrame(
             {
                 "Component": list(mixture.REGIME_NAMES),
                 "Weight": [f"{w:.1%}" for w in rn.weights],
-                "Risk-neutral log-mean μᵢ": [f"{m:+.5f}" for m in rn.means],
-                "Log-std over horizon vᵢ": [f"{v:.5f}" for v in rn.stds],
+                "RN log-mean μᵢ": [f"{m:+.5f}" for m in rn.means],
+                "Log-std vᵢ": [f"{v:.5f}" for v in rn.stds],
+                "Forward S0·e^(μᵢ+vᵢ²/2)": [fmt_money(f) for f in forwards],
             }
         ),
         hide_index=True,
@@ -713,7 +759,14 @@ def render_mixture_tab(
     expected = mixture.expected_terminal_price(inputs.S0, rn)
     forward = analytics.forward_price(inputs.S0, inputs.r, inputs.T)
     cols = st.columns(3)
-    cols[0].metric("Shift c", f"{rn.shift_c:+.5f}")
+    if equal:
+        cols[0].metric(
+            "Regime log-mean gap |μ₁ − μ₂|",
+            f"{rn.mean_spread:.4f}",
+            help="Under the per-regime martingale this is (v₂² − v₁²)/2: only the vols differ.",
+        )
+    else:
+        cols[0].metric("Shift c", f"{rn.shift_c:+.5f}")
     cols[1].metric("Analytic E[S_T]", f"${expected:,.4f}")
     cols[2].metric(
         "S0·e^(rT)",
@@ -756,17 +809,8 @@ def render_mixture_tab(
         )
         tails_g = analytics.tail_probabilities(gbm_result.S_T, inputs.S0)
         tails_m = analytics.tail_probabilities(result.S_T, inputs.S0)
-        deep = "P(S_T < 0.6·S0)"
-        ratio = tails_m[deep] / tails_g[deep] if tails_g[deep] > 0 else float("nan")
         st.caption(
-            "Same bins for both models. The mixture has fatter tails: the turbulent regime "
-            "puts more paths far from S0 and the calm regime makes the centre taller and "
-            "narrower."
-            + (
-                f" The far left tail {deep} is {ratio:.1f}× the GBM value."
-                if pd.notna(ratio) and ratio > 1
-                else ""
-            )
+            "Same bins for both models. " + mixture.describe_tails(gbm_result, result, inputs.S0)
         )
         st.dataframe(
             pd.DataFrame(
@@ -801,7 +845,7 @@ def render_mixture_tab(
     first_paths_table(mixture.paths_frame(result, FIRST_ROWS))
     paths_download(
         f"Download all {result.n:,} simulated mixture paths (CSV)",
-        lambda: mixture_paths_csv(*key, result.n, result.seed),
+        lambda: mixture_paths_csv(*key, result.n, result.seed, result.drift_method),
         f"{inputs.ticker}_mixture_paths_seed{result.seed}.csv",
         key="mixture_paths_csv",
     )
@@ -1023,8 +1067,8 @@ def main() -> None:
     try:
         with st.spinner(f"Running {params['n']:,} Monte Carlo simulations…"):
             gbm_result = compute_gbm(*key, *sim)
-            mix_result = compute_mixture(*key, *sim)
-            smile = compute_smile(*key, *sim)
+            mix_result = compute_mixture(*key, *sim, params["drift_method"])
+            smile = compute_smile(*key, *sim, params["drift_method"])
     except ValueError as exc:
         st.error(f"Pricing failed: {exc}")
     except Exception:

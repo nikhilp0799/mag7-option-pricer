@@ -13,10 +13,21 @@ Method (see README, "Component III"):
    the whole horizon. This keeps the mixture shape (fat tails, skew) at the
    option horizon instead of letting it average out, as it would if a regime
    were redrawn every day.
-3. **Risk-neutral shift.** Both component means are shifted by one constant
-   c = r T - log(sum_i p_i exp(m_i D + s_i^2 D / 2)), so that
-   E[S_T] = S0 exp(r T) exactly. Weights, the spread between regime means
-   and the regime vols are unchanged.
+3. **Risk-neutral drift** (``drift_method``). The historical regime means
+   m_i are used only to *fit* the mixture, never to price it, just as GBM
+   replaces the historical drift with r:
+
+   * ``"equal"`` (default, "per-regime martingale"): mu_i = r T - v_i^2 / 2
+     for each component, so every regime has forward S0 e^{rT} and the
+     mixture is risk-neutral exactly. Only the weights and regime vols carry
+     over from the fit: the terminal distribution is a variance mixture.
+   * ``"shift"`` ("common shift"): both means are shifted by one constant
+     c = r T - log(sum_i p_i exp(m_i D + s_i^2 D / 2)). The mixture is still
+     risk-neutral, but the *historical* drift spread (m_2 - m_1) D survives,
+     and it grows with T. For a stock whose turbulent regime had a large
+     daily mean (TSLA 2023-24: +0.89%/day) the regimes end up far apart and
+     the terminal distribution becomes two-humped, so a historical drift
+     estimate, notoriously noisy, ends up driving the option price.
 4. **Monte Carlo.** The standard normals Z are the *same* draws GBM uses
    (common random numbers). Regime labels come from an independent stream,
    ``default_rng(seed + 1)``: label = 2 if U > p_1 else 1. Then
@@ -167,46 +178,95 @@ def fit_mixture(returns, seed: int | None = DEFAULT_SEED) -> MixtureFit:
     )
 
 
-# --- steps 2-3: horizon scaling and risk-neutral shift -------------------------
+# --- steps 2-3: horizon scaling and risk-neutral drift -------------------------
+
+
+DRIFT_METHODS: dict[str, str] = {
+    "equal": "Per-regime martingale (recommended)",
+    "shift": "Common shift (keeps historical regime drift spread)",
+}
+DEFAULT_DRIFT_METHOD = "equal"
+
+
+def _check_drift_method(method: str) -> str:
+    if method not in DRIFT_METHODS:
+        raise ValueError(f"drift_method must be one of {list(DRIFT_METHODS)}, got {method!r}.")
+    return method
 
 
 @dataclass(frozen=True)
 class RNMixture:
-    """Risk-neutral mixture for X = ln(S_T / S0): sum_i weights_i N(means_i, stds_i^2)."""
+    """Risk-neutral mixture for X = ln(S_T / S0): sum_i weights_i N(means_i, stds_i^2).
+
+    ``drift_adjustments`` are mu_i - m_i D, how far each historical horizon
+    mean was moved to make the mixture risk-neutral (both equal ``shift_c``
+    under ``"shift"``). ``shift_c`` is NaN under ``"equal"``, where there is
+    no common shift.
+    """
 
     weights: tuple[float, float]
     means: tuple[float, float]
     stds: tuple[float, float]
     shift_c: float
     D: float
+    drift_method: str = DEFAULT_DRIFT_METHOD
+    drift_adjustments: tuple[float, float] = (float("nan"), float("nan"))
+
+    def forwards(self, S0: float) -> tuple[float, float]:
+        """Each regime's forward S0 exp(mu_i + v_i^2 / 2)."""
+        return tuple(
+            float(S0 * math.exp(mu + 0.5 * v**2))
+            for mu, v in zip(self.means, self.stds, strict=True)
+        )
+
+    @property
+    def mean_spread(self) -> float:
+        """|mu_1 - mu_2|, the gap between the regime log-means at the horizon."""
+        return abs(self.means[0] - self.means[1])
 
 
 def risk_neutral_params(
-    fit: MixtureFit, r: float, T: float, trading_days: int = TRADING_DAYS
+    fit: MixtureFit,
+    r: float,
+    T: float,
+    trading_days: int = TRADING_DAYS,
+    drift_method: str = DEFAULT_DRIFT_METHOD,
 ) -> RNMixture:
-    """Scale the daily fit to horizon T and shift it to the risk-neutral measure.
+    """Scale the daily fit to horizon T and make it risk-neutral.
 
-    D = trading_days * T
-    c = r T - log(sum_i p_i exp(m_i D + s_i^2 D / 2))   (via logsumexp)
-    mu_i = m_i D + c,  v_i = s_i sqrt(D)
+    D = trading_days * T,  v_i = s_i sqrt(D)
 
-    so that E[S_T] = S0 sum_i p_i exp(mu_i + v_i^2 / 2) = S0 exp(r T).
+    * ``"equal"`` (default): mu_i = r T - v_i^2 / 2. Each regime is a
+      risk-neutral lognormal on its own (forward S0 e^{rT}), so pricing does
+      not depend on the historical means, which are poorly estimated and,
+      scaled by D, can dominate the shape of the distribution.
+    * ``"shift"``: c = r T - log(sum_i p_i exp(m_i D + s_i^2 D / 2)) (via
+      logsumexp) and mu_i = m_i D + c, keeping the historical drift spread.
+
+    Either way E[S_T] = S0 sum_i p_i exp(mu_i + v_i^2 / 2) = S0 exp(r T).
     """
+    _check_drift_method(drift_method)
     if T <= 0:
         raise ValueError("T must be positive.")
     D = float(trading_days * T)
     p = np.asarray(fit.weights, dtype=float)
     m = np.asarray(fit.means_daily, dtype=float)
     s = np.asarray(fit.stds_daily, dtype=float)
-    c = r * T - float(logsumexp(m * D + 0.5 * s**2 * D, b=p))
-    mu = m * D + c
     v = s * math.sqrt(D)
+    if drift_method == "equal":
+        c = float("nan")
+        mu = r * T - 0.5 * v**2
+    else:
+        c = r * T - float(logsumexp(m * D + 0.5 * s**2 * D, b=p))
+        mu = m * D + c
     return RNMixture(
         weights=tuple(float(w) for w in p),
         means=tuple(float(x) for x in mu),
         stds=tuple(float(x) for x in v),
         shift_c=c,
         D=D,
+        drift_method=drift_method,
+        drift_adjustments=tuple(float(x) for x in mu - m * D),
     )
 
 
@@ -307,13 +367,27 @@ class MixtureResult:
     regime_fraction: float
     implied_vol_call: float
     implied_vol_put: float
+    drift_method: str = DEFAULT_DRIFT_METHOD
     warnings: list[str] = field(default_factory=list)
 
 
 def _collect_warnings(
-    fit: MixtureFit, call_payoff: np.ndarray, put_payoff: np.ndarray, iv_call: float, iv_put: float
+    fit: MixtureFit,
+    rn: RNMixture,
+    call_payoff: np.ndarray,
+    put_payoff: np.ndarray,
+    iv_call: float,
+    iv_put: float,
 ) -> list[str]:
     out: list[str] = []
+    if rn.drift_method == "shift" and rn.mean_spread > max(rn.stds):
+        out.append(
+            f"The regime log-means are {rn.mean_spread:.2f} apart at the horizon, more than "
+            f"the larger regime log-std ({max(rn.stds):.2f}): the historical drift spread "
+            "dominates the risk-neutral distribution (it may look two-humped). Consider the "
+            f"per-regime martingale method (drift_method='equal', "
+            f'"{DRIFT_METHODS["equal"]}").'
+        )
     if not fit.converged:
         out.append("Gaussian mixture EM did not converge; fitted parameters may be unreliable.")
     if min(fit.weights) < MIN_WEIGHT:
@@ -352,8 +426,13 @@ def price_mixture(
     conf: float = 0.95,
     *,
     price_loader: PriceLoader = load_prices,
+    drift_method: str = DEFAULT_DRIFT_METHOD,
 ) -> MixtureResult:
     """Price a European call and put under the risk-neutral normal mixture.
+
+    ``drift_method`` chooses the risk-neutral adjustment (see
+    ``risk_neutral_params``); the default ``"equal"`` gives every regime the
+    risk-free forward.
 
     ``returns`` are the daily log returns to fit. When ``None`` they are
     computed from ``price_loader(inputs.ticker, inputs.start, inputs.end)``,
@@ -366,7 +445,7 @@ def price_mixture(
     S0, K, r, T = inputs.S0, inputs.K, inputs.r, inputs.T
 
     fit = fit_mixture(returns, seed=seed)
-    rn = risk_neutral_params(fit, r, T)
+    rn = risk_neutral_params(fit, r, T, drift_method=_check_drift_method(drift_method))
 
     Z = generate_standard_normals(n, seed)
     labels = draw_regime_labels(n, rn.weights[0], seed)
@@ -406,7 +485,8 @@ def price_mixture(
         regime_fraction=float(np.mean(labels == 1)),
         implied_vol_call=iv_call,
         implied_vol_put=iv_put,
-        warnings=_collect_warnings(fit, call_payoff, put_payoff, iv_call, iv_put),
+        drift_method=drift_method,
+        warnings=_collect_warnings(fit, rn, call_payoff, put_payoff, iv_call, iv_put),
     )
 
 
@@ -509,6 +589,45 @@ def model_comparison(gbm: GBMResult, mix: MixtureResult) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=COMPARISON_COLUMNS)
 
 
+def describe_tails(gbm: GBMResult, mix: MixtureResult, S0: float) -> str:
+    """One or two sentences comparing the mixture and GBM tails, from the draws.
+
+    Which tails are fatter depends on the fit: with a calm regime much
+    narrower than GBM's sigma, the mixture can have *less* mass at moderate
+    thresholds and more only far out, so the sentence is built from the
+    tail probabilities and the extreme percentiles rather than assumed.
+    """
+    tails_g = tail_probabilities(gbm.S_T, S0)
+    tails_m = tail_probabilities(mix.S_T, S0)
+    fatter = [k for k in tails_g if tails_m[k] > tails_g[k]]
+    thinner = [k for k in tails_g if tails_m[k] < tails_g[k]]
+    lo_g, hi_g = np.quantile(gbm.S_T, [0.001, 0.999])
+    lo_m, hi_m = np.quantile(mix.S_T, [0.001, 0.999])
+    vol_calm, vol_turb = mix.fit.annual_vols
+    extremes = (
+        f"The 0.1th and 99.9th percentiles of S_T are ${lo_m:,.0f} and ${hi_m:,.0f} under "
+        f"the mixture vs ${lo_g:,.0f} and ${hi_g:,.0f} under GBM."
+    )
+    if fatter and not thinner:
+        head = (
+            "The mixture has fatter tails at every threshold below: the turbulent regime "
+            f"({vol_turb:.0%} vol) puts more paths far from S0."
+        )
+    elif fatter:
+        head = (
+            f"The mixture puts more mass in {', '.join(fatter)} and less in "
+            f"{', '.join(thinner)}: its calm regime ({vol_calm:.0%} vol) concentrates paths "
+            f"nearer S0, while the turbulent regime ({vol_turb:.0%} vol) reaches further out."
+        )
+    else:
+        head = (
+            "At these thresholds the mixture has less tail mass than GBM, because its calm "
+            f"regime ({vol_calm:.0%} vol) is narrower than a single normal; the extra mass from "
+            f"the turbulent regime ({vol_turb:.0%} vol) lies further out."
+        )
+    return f"{head} {extremes}"
+
+
 def _max_abs_z(pairs) -> float:
     zs = [abs(est.price - bench) / est.std_error for est, bench in pairs if est.std_error > 0]
     return max(zs) if zs else float("nan")
@@ -573,8 +692,14 @@ def key_takeaways(inputs: PricingInputs, gbm: GBMResult, mix: MixtureResult) -> 
             "Put-call parity ties the two prices together: both models have the same forward "
             "S0·e^(rT), so the call must move by the same dollar amount as the put (exact "
             f"prices: call {d_call:+,.2f}, put {d_put:+,.2f}; Monte Carlo: call "
-            f"{call['diff']:+,.2f}, put {put['diff']:+,.2f}). On a ${call['gbm_mc']:,.2f} call "
-            f"that is only {call['diff_pct']:+.1%}."
+            f"{call['diff']:+,.2f}, put {put['diff']:+,.2f}). "
+            + (
+                f"That is {d_call / gbm.bs_call:+.1%} of the call's Black-Scholes value but "
+                f"{d_put / gbm.bs_put:+.0%} of the put's, because most of the call's value is "
+                "intrinsic."
+                if gbm.bs_put > MIN_PRICE_FOR_PCT and inputs.moneyness > 1
+                else f"That is {d_call / gbm.bs_call:+.1%} of the call's Black-Scholes value."
+            )
         )
 
     iv = mix.implied_vol_call

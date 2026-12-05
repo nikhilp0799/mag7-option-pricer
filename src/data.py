@@ -191,6 +191,29 @@ def load_full_history(ticker: str) -> tuple[pd.DataFrame, DataSource]:
     return _load_symbol(_validate_ticker(ticker))
 
 
+def load_snapshot_history(ticker: str) -> tuple[pd.DataFrame, DataSource]:
+    """Full history from the bundled snapshot only, never the network.
+
+    For reproducible offline runs (tests, the robustness sweep) that must not
+    depend on the ``MAG7_OFFLINE`` environment variable.
+    """
+    symbol = _validate_ticker(ticker)
+    df = _read_snapshot(symbol)
+    if df.empty:
+        raise ValueError(f"Snapshot for {symbol} is empty.")
+    return df, DataSource(source="snapshot", snapshot_last_date=df.index[-1].date())
+
+
+def load_snapshot_risk_free_history() -> tuple[pd.DataFrame | None, str]:
+    """^IRX history from the bundled snapshot only: ``(df, "snapshot")`` or
+    ``(None, "default")`` if the snapshot is missing or empty."""
+    try:
+        df = _read_snapshot(RISK_FREE_SYMBOL)
+    except FileNotFoundError:
+        return None, "default"
+    return (df, "snapshot") if not df.empty else (None, "default")
+
+
 def slice_window(
     full: pd.DataFrame, ticker: str, start: DateLike = None, end: DateLike = None
 ) -> pd.DataFrame:
