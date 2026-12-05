@@ -35,7 +35,8 @@ MAG7_OFFLINE=1 streamlit run app.py
 ## Test
 
 ```bash
-pytest
+pytest            # fast suite (the default skips tests marked "slow")
+pytest -m slow    # full-history-basis robustness sweep
 ```
 
 Tests run offline against the snapshots in `data/snapshots/`. To refresh the
@@ -56,7 +57,9 @@ src/mixture.py          Two-component normal mixture Monte Carlo pricer
 src/analytics.py        Statistics and model comparison
 src/plots.py            Plotly figures
 scripts/build_snapshot.py  Rebuilds data/snapshots/*.csv
+scripts/sweep.py        Robustness sweep across all tickers -> docs/sweep_results.csv
 data/snapshots/         Offline CSV price histories (Mag 7 + ^IRX)
+docs/                   Screenshots and sweep results
 tests/                  pytest suite
 ```
 
@@ -148,28 +151,49 @@ and warns if the mixture is not preferred.
    ```
 
 2. **Horizon scaling** (regime-mixture assumption): with D = 252 * T trading
-   days, each simulated path stays in one regime for the whole horizon:
+   days, each simulated path stays in one regime for the whole horizon, with
+   log-std v_i = s_i * sqrt(D) in regime i:
 
    ```text
-   X = ln(S_T / S0) ~ p_1 * N(m_1 * D, s_1^2 * D) + p_2 * N(m_2 * D, s_2^2 * D)
+   X = ln(S_T / S0) ~ p_1 * N(mu_1, v_1^2) + p_2 * N(mu_2, v_2^2)
    ```
 
-   This is a modelling choice. It keeps the fat tails and skew at the option
-   horizon. Redrawing the regime every day would make the sum of D daily
-   returns close to normal again, by the central limit theorem.
+   This is a modelling choice. It keeps the fat tails at the option horizon.
+   Redrawing the regime every day would make the sum of D daily returns close
+   to normal again, by the central limit theorem.
 
-3. **Risk-neutral adjustment**: shift both component means by the same
-   constant c, so the discounted stock price is a martingale:
+3. **Risk-neutral drift** (sidebar setting "Mixture risk-neutral drift"). The
+   historical regime means m_i are used only to fit the mixture, not to price
+   it, just as GBM replaces the historical drift with r. Two methods are
+   available:
 
-   ```text
-   c    = r * T - log( sum_i p_i * exp(m_i * D + s_i^2 * D / 2) )   (computed with logsumexp)
-   mu_i = m_i * D + c
-   v_i  = s_i * sqrt(D)
-   =>  E[S_T] = S0 * sum_i p_i * exp(mu_i + v_i^2 / 2) = S0 * exp(r * T)   exactly
-   ```
+   - **Per-regime martingale (default, recommended)**: every regime gets its
+     own risk-neutral drift, so each one has forward S0 * exp(r * T):
 
-   The weights, the gap between the regime means and the regime volatilities
-   are unchanged, so the shape of the distribution is preserved.
+     ```text
+     mu_i = r * T - v_i^2 / 2
+     =>  S0 * exp(mu_i + v_i^2 / 2) = S0 * exp(r * T) for each i
+     =>  E[S_T] = S0 * exp(r * T)   exactly
+     ```
+
+     Only the weights and the regime volatilities carry over from the fit.
+     The terminal distribution is a variance mixture of lognormals, with
+     fatter tails than GBM and an implied-volatility smile.
+
+   - **Common shift**: shift both historical means by one constant c:
+
+     ```text
+     c    = r * T - log( sum_i p_i * exp(m_i * D + s_i^2 * D / 2) )   (logsumexp)
+     mu_i = m_i * D + c
+     ```
+
+     This is also risk-neutral, but it keeps the historical drift gap
+     (m_2 - m_1) * D, which grows with T. For TSLA 2023–2024 the turbulent
+     regime averaged +0.89% a day, so the regime log-means end up about 1.9
+     apart. That makes the distribution two-humped and gives a 114% implied
+     vol against a 58% historical sigma, so a noisy drift estimate ends up
+     setting the price. The app warns when |mu_1 - mu_2| > max(v_1, v_2)
+     under this method.
 
 4. **Monte Carlo**: use the same N = 100,000 standard normals Z as GBM
    (common random numbers, so the two models are compared on the same draws).
@@ -194,13 +218,23 @@ and warns if the mixture is not preferred.
    P = exp(-r * T) * sum_i p_i * [K * N(-d2_i) - F_i * N(-d1_i)]
    ```
 
-   When both components are identical, this reduces to Black-Scholes with
-   sigma = s * sqrt(252).
+   When both components have the same volatility, this reduces to
+   Black-Scholes with sigma = s * sqrt(252) (under either drift method).
 
 6. **Implied volatility**: the Black-Scholes sigma that reproduces each
    closed-form mixture price, solved with Brent's method on [1e-4, 5] (NaN if
    there is no root). Comparing it with the GBM sigma shows how much the fat
    tails change the price.
+
+### Robustness sweep
+
+`python scripts/sweep.py` prices every ticker over 1-, 2- and 5-year windows
+ending 2024-12-31, with both strike bases (42 cases, offline snapshots,
+N = 100,000, seed 42), and writes `docs/sweep_results.csv`. Under the
+per-regime martingale, every Monte Carlo price is within 4 standard errors of
+its closed form and the martingale error stays below 1% of S0. On the window
+basis, the mixture implied vol is between 0.83 and 1.33 times the historical
+sigma, compared with 0.88 to 12.9 times under the common shift.
 
 ## Assumptions
 

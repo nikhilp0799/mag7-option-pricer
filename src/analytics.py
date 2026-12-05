@@ -444,7 +444,9 @@ def benchmark_comparison(estimates: Mapping[str, tuple[MCEstimate, float]]) -> p
 
 
 VALIDATION_TOL = 0.005  # parity and martingale checks: 0.5% of S0
-ZERO_VARIANCE_ABS_TOL = 1e-8  # benchmark vs a zero-width CI, as a fraction of S0
+# Benchmark vs a zero-width CI, as a fraction of S0. When no path pays off, a
+# closed form below ~1/N of resolution (e.g. $1e-5 on a $200 stock) is expected.
+ZERO_VARIANCE_ABS_TOL = 1e-6
 
 
 @dataclass(frozen=True)

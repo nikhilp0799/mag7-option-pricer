@@ -132,3 +132,30 @@ def test_n_10000_runs(app):
     assert not app.error
     n_metric = next(m for m in app.metric if m.label == "N (simulations)")
     assert n_metric.value == "10,000"
+
+
+SHIFT_LABEL = "Common shift (keeps historical regime drift spread)"
+EQUAL_LABEL = "Per-regime martingale (recommended)"
+
+
+def _mixture_metric_labels(at) -> list[str]:
+    return [m.label for m in at.tabs[2].metric]
+
+
+def test_drift_method_radio_defaults_to_per_regime(app):
+    assert app.radio(key="drift_method").value == EQUAL_LABEL
+    assert "Shift c" not in _mixture_metric_labels(app)
+    assert "Regime log-mean gap |μ₁ − μ₂|" in _mixture_metric_labels(app)
+
+
+def test_switching_drift_method_reruns(app):
+    equal_put = next(m.value for m in app.metric if m.label == "Put price (mixture Monte Carlo)")
+    app.radio(key="drift_method").set_value(SHIFT_LABEL).run()
+    assert not app.exception
+    assert not app.error
+    assert "Shift c" in _mixture_metric_labels(app)
+    shift_put = next(m.value for m in app.metric if m.label == "Put price (mixture Monte Carlo)")
+    assert shift_put != equal_put  # the cache key includes the drift method
+    app.radio(key="drift_method").set_value(EQUAL_LABEL).run()
+    assert not app.exception
+    assert "Shift c" not in _mixture_metric_labels(app)
