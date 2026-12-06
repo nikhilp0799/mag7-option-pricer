@@ -101,11 +101,13 @@ REFERENCES = (
 )
 
 TEST_AREAS = {
-    "test_data.py": "data layer: live/snapshot fallback, offline mode, ^IRX lookup",
+    "test_data.py": "data layer: live/snapshot fallback, offline mode, ^IRX lookup and "
+    "discount-yield conversion",
+    "test_build_snapshot.py": "snapshot builder keeps completed daily closes only",
     "test_params.py": "S0, 60th-percentile K (both bases, no look-ahead), σ, r, T",
-    "test_gbm.py": "GBM steps, Black-Scholes agreement, parity and martingale",
+    "test_gbm.py": "GBM steps, Black-Scholes agreement, parity and martingale z",
     "test_mixture.py": "EM fit, both drift methods, closed form, implied vol, smile",
-    "test_analytics.py": "MC estimator, CIs, convergence, implied vol, checks",
+    "test_analytics.py": "MC estimator, CIs, convergence, implied vol, martingale z-test, checks",
     "test_plots.py": "every figure builds in light and dark themes",
     "test_app.py": "headless UI runs (AppTest): tabs, inputs, errors, downloads, fallback",
     "test_format.py": "shared money / percent / CI formatters and the check renderer",
@@ -170,11 +172,25 @@ def _data() -> None:
   with the snapshot's last date.
 - **Offline mode.** Setting `{data.OFFLINE_ENV_VAR}=1` skips the network entirely and
   uses the snapshots for prices and the rate (used for the tests, screenshots and demos).
-- **Risk-free rate.** The 13-week US T-bill yield (`{data.RISK_FREE_SYMBOL}`, quoted in
-  percent) on or before the End Date. If the live series is unavailable the bundled
-  `{data.RISK_FREE_SYMBOL}` snapshot is used, and if that has no value either the rate
-  falls back to {data.DEFAULT_RISK_FREE_RATE:.0%}. The sidebar also lets the user override it.
+- **Risk-free rate.** The 13-week US T-bill (`{data.RISK_FREE_SYMBOL}`) on or before the
+  End Date. If the live series is unavailable the bundled `{data.RISK_FREE_SYMBOL}` snapshot
+  is used, and if that has no value either the rate falls back to
+  {data.DEFAULT_RISK_FREE_RATE:.0%} (continuously compounded). The sidebar also lets the user
+  override it; the override is used as entered, as a continuously compounded rate.
+- **Rate conversion.** `{data.RISK_FREE_SYMBOL}` is quoted as a bank discount yield d, in
+  percent: a {data.TBILL_DAYS}-day bill costs 1 − d·{data.TBILL_DAYS}/360 per dollar of face
+  value. The data layer converts it to the continuously compounded rate the pricing formulas
+  need, so everything downstream receives r:
 """
+    )
+    st.latex(
+        rf"r = -\ln\!\Big(1 - d\,\frac{{{data.TBILL_DAYS}}}{{360}}\Big)\cdot"
+        rf"\frac{{365}}{{{data.TBILL_DAYS}}}"
+    )
+    example_r = data.discount_yield_to_continuous(0.0421)
+    st.markdown(
+        f"For example d = 4.21% gives r = {example_r:.3%}, "
+        f"{(example_r - 0.0421) * 1e4:.0f} basis points higher. Tab ① shows both d and r."
     )
 
 
@@ -209,8 +225,8 @@ def _inputs() -> None:
         r"\sigma = \sqrt{252}\,\sqrt{\frac{1}{n-1}\sum_{t=1}^{n}\big(r_t - \bar r\big)^2}"
     )
     st.markdown(
-        f"**r, the risk-free rate.** `{data.RISK_FREE_SYMBOL}` / 100 on or before the End "
-        "Date (section 2), used as a continuously compounded rate.\n\n"
+        f"**r, the risk-free rate.** The `{data.RISK_FREE_SYMBOL}` discount yield on or before "
+        "the End Date, converted to a continuously compounded rate (section 2).\n\n"
         f"**T, the maturity.** A user input in years (default 1, at most "
         f"{params.MAX_MATURITY_YEARS:g}). The mixture uses the matching trading-day "
         f"horizon D = {params.TRADING_DAYS}·T."
@@ -377,14 +393,28 @@ def _drift_evidence() -> None:
 
 def _validation() -> None:
     st.subheader("6. Validation")
-    tol = analytics.VALIDATION_TOL
+    zmax = analytics.MARTINGALE_Z_MAX
     st.markdown(
         "**Checks in the app.** Tabs ② and ③ run four checks on every run, each shown "
-        "as passed or as a warning:\n"
+        "as passed or as a warning (tab ③ adds a fifth, exact check, described below):\n"
         "- Benchmark call price inside the 95% CI.\n"
         "- Benchmark put price inside the 95% CI.\n"
-        f"- Put-call parity: |C − P − (S0 − K·e^(−rT))| < {tol:.1%} of S0.\n"
-        f"- Martingale: |e^(−rT)·mean(S_T) − S0| < {tol:.1%} of S0.\n\n"
+        f"- Martingale: e^(−rT)·mean(S_T) equals S0 up to Monte Carlo noise, |z| ≤ {zmax:g}.\n"
+        "- Put-call parity: the same z. The Monte Carlo parity gap "
+        "C − P − (S0 − K·e^(−rT)) equals the martingale error exactly, because each path's "
+        "call payoff minus put payoff is S_T − K, so C − P = e^(−rT)·(mean S_T − K).\n\n"
+        "The martingale z divides the error by its own standard error:"
+    )
+    st.latex(
+        r"\text{SE}_M = \frac{\operatorname{std}\big(e^{-rT}S_T\big)}{\sqrt{N}},\qquad "
+        r"z = \frac{e^{-rT}\,\overline{S_T} - S_0}{\text{SE}_M}"
+    )
+    st.markdown(
+        "A fixed tolerance, such as 0.5% of S0, would fail a correct model whose S_T is very "
+        "dispersed (a rare, volatile regime makes the sample mean noisy) and would pass a "
+        "biased one at large N. Under the per-regime drift, tab ③ also shows the exact "
+        "analytic check E[S_T] = S0·e^(rT) from the closed form: the model is exactly "
+        "risk-neutral, and only its Monte Carlo estimate is noisy.\n\n"
         "When every path gives the same payoff, the CI has zero width. The benchmark must "
         "then match to "
         f"{_sci(analytics.ZERO_VARIANCE_ABS_TOL)}·S0. Tab ④ shows convergence: the running "
@@ -421,8 +451,9 @@ def _validation() -> None:
         "prices above 4. Prices with 1–"
         f"{robustness.MIN_ITM_PATHS - 1} paying paths are excluded "
         f"({sm.n_z_skipped} of them), because their standard error is unreliable.\n"
-        f"- Largest martingale error: **{100 * sm.max_martingale_pct:.3f}%** of S0"
-        f"{_martingale_note(results)}"
+        f"- Martingale check: largest |z| **{sm.max_martingale_abs_z:.2f}**, and "
+        f"**{sm.n_martingale_fail}** of {2 * (sm.n_cases - sm.n_errors)} model runs outside "
+        f"|z| ≤ {analytics.MARTINGALE_Z_MAX:g}. {_martingale_note(results)}"
     )
     st.markdown(
         "Mixture implied vol ÷ historical σ (window basis), under the default per-regime "
@@ -432,28 +463,31 @@ def _validation() -> None:
 
 
 def _martingale_note(results: pd.DataFrame) -> str:
-    """Name the worst martingale case and explain it when it exceeds the app's tolerance."""
-    worst = robustness.worst_martingale_case(results)
-    where = f"{worst['ticker']} {worst['window']}"
-    if worst["martingale_pct"] < analytics.VALIDATION_TOL:
-        return f" ({where}), inside the app's {analytics.VALIDATION_TOL:.1%} tolerance."
+    """Name the largest martingale error in % of S0 and show its z-score."""
+    worst = robustness.worst_martingale_case(results, by="pct")
+    where = (
+        f"{worst['ticker']} {worst['window']} {worst['basis']} basis, {worst['martingale_model']}"
+    )
+    verdict = (
+        "within Monte Carlo noise"
+        if abs(worst["martingale_z"]) <= analytics.MARTINGALE_Z_MAX
+        else "outside Monte Carlo noise"
+    )
     reason = (
-        f" The app's warning for that case: “{worst['warnings']}” A rare, very volatile "
-        "regime makes the sample mean of S_T noisy."
+        " That fit has a rare, very volatile regime, which makes the sample mean of S_T noisy."
         if worst["warnings"]
         else ""
     )
     return (
-        f" ({where}). This is above the app's {analytics.VALIDATION_TOL:.1%} tolerance, so "
-        f"the app flags that case with a warning.{reason} The analytic E[S_T] still equals "
-        "S0·e^(rT) exactly; only the Monte Carlo average is off."
+        f"The largest error as a share of S0 is {100 * worst['martingale_pct']:.3f}% "
+        f"({where}), but its z is {worst['martingale_z']:+.2f}, {verdict}.{reason}"
     )
 
 
 def _limitations() -> None:
     st.subheader("7. Assumptions & limitations")
     st.markdown(
-        """
+        f"""
 - **European options only.** There is no early exercise, so the prices are not valid
   for American options.
 - **No dividend yield in pricing.** Adjusted closes fold dividends into the history,
@@ -469,8 +503,9 @@ def _limitations() -> None:
 - **The 60th-percentile strike** depends on the window's trend. In a strongly trending
   window K can sit far from S0, so the options are deep in or out of the money and one
   price is close to intrinsic value. This is much more likely on the full-history basis.
-- **T-bill quoting.** `^IRX` is a discount-basis yield, but it is used here directly as
-  a continuously compounded rate.
+- **Short windows.** The window needs at least {params.MIN_OBSERVATIONS} closes, so any
+  calendar month can be priced, but below {params.SHORT_WINDOW_OBSERVATIONS} closes the app
+  warns that σ and especially the five-parameter mixture fit rest on very few returns.
 """
     )
 

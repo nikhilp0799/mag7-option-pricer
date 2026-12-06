@@ -44,6 +44,8 @@ def check_lines(checks: Iterable[Check]) -> str:
     return "\n".join(f"- {'✅' if c.passed else '⚠️'} **{c.label}**: {c.detail}" for c in checks)
 
 
-def render_checks(checks: Iterable[Check]) -> None:
+def render_checks(checks: Iterable[Check], note: str | None = None) -> None:
     st.markdown("**Validation checks**")
     st.markdown(check_lines(checks))
+    if note:
+        st.caption(note)

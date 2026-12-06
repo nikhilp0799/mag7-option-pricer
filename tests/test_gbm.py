@@ -103,6 +103,13 @@ def test_mc_parity_and_martingale(name):
     assert res.martingale_error == pytest.approx(res.discounted_mean_ST - inp.S0)
     # For GBM the MC parity gap is the martingale error, identically.
     assert res.mc_parity_gap == pytest.approx(res.martingale_error, abs=1e-9)
+    # Sampling-noise test: z = error / SE_M with SE_M = std(e^{-rT} S_T) / sqrt(N).
+    m = res.martingale
+    x = res.discount_factor * res.S_T
+    assert m.std_error == pytest.approx(x.std(ddof=1) / np.sqrt(res.n), rel=1e-12)
+    assert m.error == pytest.approx(res.martingale_error, abs=1e-12)
+    assert m.z == pytest.approx(res.martingale_error / m.std_error)
+    assert m.passed and abs(m.z) <= 3
 
 
 def test_price_gbm_result_fields():

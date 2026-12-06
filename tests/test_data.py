@@ -145,9 +145,34 @@ def test_risk_free_rate_is_decimal(as_of):
 def test_risk_free_rate_uses_last_close_on_or_before_date():
     irx = pd.read_csv(data.snapshot_path("^IRX"), index_col=0, parse_dates=True)
     # 2023-12-31 is a Sunday: expect the last trading day before it.
-    expected = irx.loc[:"2023-12-31", "Close"].iloc[-1] / 100
+    d = irx.loc[:"2023-12-31", "Close"].iloc[-1] / 100
     rate, _ = data.get_risk_free_rate("2023-12-31")
-    assert rate == pytest.approx(expected)
+    assert rate == pytest.approx(data.discount_yield_to_continuous(d), abs=1e-15)
+    assert rate > d  # a continuously compounded rate sits above the discount yield
+
+
+# Reference values from Python's decimal module at 40 significant digits.
+@pytest.mark.parametrize(
+    "d,expected",
+    [(0.05, 0.05101753035441984470839), (0.0421, 0.04291347077720314491463)],
+)
+def test_discount_yield_to_continuous_known_values(d, expected):
+    assert data.discount_yield_to_continuous(d) == pytest.approx(expected, abs=1e-12)
+
+
+def test_discount_yield_to_continuous_zero_and_monotone():
+    assert data.discount_yield_to_continuous(0.0) == 0.0
+    grid = np.linspace(-0.01, 0.20, 500)
+    r = np.array([data.discount_yield_to_continuous(d) for d in grid])
+    assert (np.diff(r) > 0).all()
+
+
+def test_discount_yield_round_trip_and_bad_input():
+    for d in (0.0, 0.001, 0.0421, 0.15):
+        r = data.discount_yield_to_continuous(d)
+        assert data.continuous_to_discount_yield(r) == pytest.approx(d, abs=1e-14)
+    with pytest.raises(ValueError, match="non-positive"):
+        data.discount_yield_to_continuous(4.0)  # 1 - 4 * 91/360 < 0
 
 
 def test_risk_free_rate_default_when_no_sources(monkeypatch, tmp_path):

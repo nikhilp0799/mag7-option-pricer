@@ -11,8 +11,10 @@ Definitions (matching the README "Assumptions" section):
           over the selected window (default) or, optionally, over the full
           available history up to and including the End Date (no look-ahead).
 * sigma - sample std (ddof=1) of daily log returns in the window x sqrt(252).
-* r     - 13-week T-bill yield (^IRX) on or before the End Date, as a decimal,
-          unless the user overrides it.
+* r     - 13-week T-bill (^IRX) on or before the End Date, converted from its
+          bank discount yield d to a continuously compounded rate
+          r = -ln(1 - d * 91/360) * 365/91 (in ``src.data``), unless the user
+          overrides it with a continuously compounded rate.
 * T     - maturity in years, a user input (default 1.0).
 """
 
@@ -26,11 +28,19 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from src.data import DataSource, DateLike, get_risk_free_rate, load_full_history, load_prices
+from src.data import (
+    DataSource,
+    DateLike,
+    continuous_to_discount_yield,
+    get_risk_free_rate,
+    load_full_history,
+    load_prices,
+)
 
 TRADING_DAYS = 252
 DEFAULT_STRIKE_QUANTILE = 0.60
-MIN_OBSERVATIONS = 30
+MIN_OBSERVATIONS = 15  # three trading weeks: any calendar month (19-23 closes) prices
+SHORT_WINDOW_OBSERVATIONS = 60  # below this (about three months) estimates are noisy
 MAX_MATURITY_YEARS = 10.0
 R_OVERRIDE_BOUNDS = (-0.05, 0.25)
 STRIKE_BASES = ("window", "full")
@@ -165,15 +175,25 @@ class PricingInputs:
         span = f"{_fmt_date(self.k_first_obs)} to {_fmt_date(self.k_last_obs)} ({self.k_n_obs} obs)"
         return f"{pct} of adjusted closes over the selected window, {span}"
 
+    @property
+    def irx_discount_yield(self) -> float | None:
+        """The ^IRX discount yield d that r was converted from (None if r is not from ^IRX)."""
+        if self.r_source not in ("live", "snapshot"):
+            return None
+        return continuous_to_discount_yield(self.r)
+
     def _rate_explanation(self) -> str:
         if self.r_source == "user override":
-            return "User override"
+            return "User override, continuously compounded"
         if self.r_source == "default":
-            return "Default constant (^IRX unavailable live and in snapshot)"
+            return (
+                "Default constant, continuously compounded (^IRX unavailable live and in snapshot)"
+            )
         where = "live yfinance" if self.r_source == "live" else "offline snapshot"
         return (
-            f"13-week T-bill yield (^IRX) / 100, last close on or before "
-            f"{_fmt_date(self.end)} ({where})"
+            f"13-week T-bill discount yield d = {self.irx_discount_yield:.3%}, converted to "
+            f"continuously compounded r = {self.r:.3%} via r = −ln(1 − d·91/360)·365/91; "
+            f"^IRX close on or before {_fmt_date(self.end)} ({where})"
         )
 
     def to_display_rows(self) -> list[tuple[str, float, str]]:

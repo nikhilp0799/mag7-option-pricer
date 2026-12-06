@@ -18,7 +18,14 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from src.analytics import MCEstimate, black_scholes, mc_estimate, parity_gap
+from src.analytics import (
+    MartingaleTest,
+    MCEstimate,
+    black_scholes,
+    martingale_test,
+    mc_estimate,
+    parity_gap,
+)
 from src.params import PricingInputs
 
 DEFAULT_N_PATHS = 100_000
@@ -63,8 +70,9 @@ class GBMResult:
 
     ``call_error_vs_bs`` and ``put_error_vs_bs`` are MC minus BS (signed).
     ``discounted_mean_ST`` should be close to S0 because the discounted price is
-    a martingale under the risk-neutral measure. For GBM the MC parity gap
-    equals ``martingale_error`` exactly, since C - P = e^{-rT}(mean S_T - K).
+    a martingale under the risk-neutral measure; ``martingale`` tests that up to
+    Monte Carlo noise (z-score). For GBM the MC parity gap equals
+    ``martingale_error`` exactly, since C - P = e^{-rT}(mean S_T - K).
     """
 
     n: int
@@ -85,6 +93,7 @@ class GBMResult:
     z_std: float
     discounted_mean_ST: float
     martingale_error: float
+    martingale: MartingaleTest
 
     @property
     def discounted_call_payoffs(self) -> np.ndarray:
@@ -112,7 +121,8 @@ def price_gbm(
 
     bs_call, bs_put = black_scholes(S0, K, r, sigma, T)
     discount_factor = math.exp(-r * T)
-    discounted_mean_st = float(discount_factor * S_T.mean())
+    mart = martingale_test(S_T, r, T, S0)
+    discounted_mean_st = mart.discounted_mean
 
     return GBMResult(
         n=int(n),
@@ -133,6 +143,7 @@ def price_gbm(
         z_std=float(Z.std(ddof=1)),
         discounted_mean_ST=discounted_mean_st,
         martingale_error=discounted_mean_st - S0,
+        martingale=mart,
     )
 
 

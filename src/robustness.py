@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.analytics import MARTINGALE_Z_MAX  # same pass threshold as the app
+
 RESULTS_CSV = Path(__file__).resolve().parent.parent / "docs" / "sweep_results.csv"
 MIN_ITM_PATHS = 100  # fewer in-the-money paths than this: the CLT standard error is unreliable
 Z_PAIRS: tuple[tuple[str, str], ...] = (
@@ -22,6 +24,8 @@ Z_PAIRS: tuple[tuple[str, str], ...] = (
     ("z_mix_put", "itm_mix_put"),
 )
 WINDOW_ORDER = ("1y", "2y", "5y")
+MARTINGALE_Z_COLUMNS = ("gbm_martingale_z", "mix_martingale_z")
+MARTINGALE_PCT_COLUMNS = ("gbm_martingale_pct", "mix_martingale_pct")
 
 
 def load_results(path: Path = RESULTS_CSV) -> pd.DataFrame:
@@ -57,6 +61,8 @@ class SweepSummary:
     n_z_over_4: int
     n_z_skipped: int
     max_martingale_pct: float  # as a fraction of S0
+    max_martingale_abs_z: float  # (e^{-rT} mean S_T - S0) / SE_M, GBM and mixture
+    n_martingale_fail: int  # cases x models with |z| > MARTINGALE_Z_MAX
     iv_ratio_range: tuple[float, float]  # window basis, default drift method
     iv_shift_ratio_range: tuple[float, float]  # window basis, common-shift method
     n_tickers: int
@@ -66,7 +72,8 @@ def summarize(results: pd.DataFrame) -> SweepSummary:
     ok = results[results["error"] == ""]
     z = reliable_abs_z(ok).to_numpy(dtype=float)
     win = ok[ok["basis"] == "window"]
-    mart = ok[["gbm_martingale_pct", "mix_martingale_pct"]].to_numpy(dtype=float)
+    mart = ok[list(MARTINGALE_PCT_COLUMNS)].to_numpy(dtype=float)
+    mart_z = ok[list(MARTINGALE_Z_COLUMNS)].abs().to_numpy(dtype=float)
     return SweepSummary(
         n_cases=len(results),
         n_errors=int((results["error"] != "").sum()),
@@ -74,6 +81,8 @@ def summarize(results: pd.DataFrame) -> SweepSummary:
         n_z_over_4=int(np.nansum(z > 4)),
         n_z_skipped=int(np.isnan(z).sum()),
         max_martingale_pct=float(np.nanmax(mart)) if mart.size else math.nan,
+        max_martingale_abs_z=float(np.nanmax(mart_z)) if mart_z.size else math.nan,
+        n_martingale_fail=int(np.nansum(mart_z > MARTINGALE_Z_MAX)),
         iv_ratio_range=(float(win["iv_ratio"].min()), float(win["iv_ratio"].max())),
         iv_shift_ratio_range=(
             float(win["iv_shift_ratio"].min()),
@@ -107,11 +116,23 @@ def iv_ratio_grid(results: pd.DataFrame, basis: str = "window") -> pd.DataFrame:
     return grid
 
 
-def worst_martingale_case(results: pd.DataFrame) -> pd.Series:
-    """The successful case with the largest martingale error (GBM or mixture), with a
-    ``martingale_pct`` field holding that error as a fraction of S0."""
+def worst_martingale_case(results: pd.DataFrame, by: str = "z") -> pd.Series:
+    """The successful case with the largest martingale error (GBM or mixture).
+
+    ``by="z"`` (default) ranks by |z|, the sampling-noise measure the app uses;
+    ``by="pct"`` ranks by the error as a fraction of S0. The returned row gains
+    ``martingale_pct`` and ``martingale_z`` for the model that is worse on the
+    chosen measure, and ``martingale_model`` ("GBM" or "Mixture").
+    """
+    if by not in ("z", "pct"):
+        raise ValueError(f"by must be 'z' or 'pct', got {by!r}.")
     ok = results[results["error"] == ""]
-    pct = ok[["gbm_martingale_pct", "mix_martingale_pct"]].max(axis=1)
-    row = ok.loc[pct.idxmax()].copy()
-    row["martingale_pct"] = float(pct.max())
+    z = ok[list(MARTINGALE_Z_COLUMNS)].abs().to_numpy(dtype=float)
+    pct = ok[list(MARTINGALE_PCT_COLUMNS)].to_numpy(dtype=float)
+    score = z if by == "z" else pct
+    i, j = np.unravel_index(int(np.nanargmax(score)), score.shape)
+    row = ok.iloc[i].copy()
+    row["martingale_model"] = ("GBM", "Mixture")[j]
+    row["martingale_pct"] = float(pct[i, j])
+    row["martingale_z"] = float(ok.iloc[i][MARTINGALE_Z_COLUMNS[j]])
     return row

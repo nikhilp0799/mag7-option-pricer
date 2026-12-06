@@ -55,6 +55,7 @@ def main() -> None:
         st.stop()
 
     layout.render_sources(inputs)
+    layout.render_window_note(inputs)
 
     gbm_result: GBMResult | None = None
     mix_result: MixtureResult | None = None

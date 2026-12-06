@@ -36,10 +36,19 @@ def render_moneyness_note(inputs: PricingInputs) -> None:
         )
     if m > 5 or m < 0.2:
         worthless = "put" if m > 1 else "call"
+        if inputs.strike_basis == "full":
+            why = (
+                "This is typical of the full-history strike basis, because split-adjusted "
+                "prices from decades ago are tiny"
+            )
+        else:
+            why = (
+                f"The window reaches back to {inputs.k_first_obs}, and split-adjusted prices "
+                "that far back are tiny next to today's"
+            )
         st.warning(
-            f"S0/K = {m:.1f} is extreme. This is typical of the full-history strike basis, "
-            "because split-adjusted prices from decades ago are tiny. One option will be "
-            f"nearly worthless (here the {worthless})."
+            f"S0/K = {m:.1f} is extreme. {why}. One option will be nearly worthless "
+            f"(here the {worthless})."
         )
 
 

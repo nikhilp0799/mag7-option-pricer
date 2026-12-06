@@ -254,3 +254,95 @@ def test_snapshot_fallback_when_yfinance_is_blocked(monkeypatch):
     assert "live data unavailable" in warnings
     assert "MAG7_OFFLINE" not in warnings
     assert len(at.tabs[0].metric) == 6
+
+
+# --- step 8: statistical checks, rate conversion, effective dates ----------------
+
+
+def _check_lines(tab) -> list[str]:
+    md = next(m.value for m in tab.markdown if m.value.startswith("- ✅") or "- ⚠️" in m.value)
+    return md.splitlines()
+
+
+@pytest.mark.parametrize("ticker", ["AAPL", "META"])
+def test_martingale_and_parity_checks_use_z(app, ticker):
+    if ticker != "AAPL":
+        app.selectbox(key="ticker").select(ticker).run()
+    assert not app.exception and not app.error
+    for tab in (app.tabs[1], app.tabs[2]):
+        lines = _check_lines(tab)
+        assert all(line.startswith("- ✅") for line in lines), lines
+        parity = next(line for line in lines if "Put-call parity" in line)
+        mart = next(line for line in lines if "Martingale check" in line)
+        for line in (parity, mart):
+            assert "of S0), z = " in line and "within Monte Carlo noise" in line
+        # same z for both checks
+        assert parity.split("z = ")[1][:6] == mart.split("z = ")[1][:6]
+        captions = _texts(tab.caption)
+        assert any("parity gap equals the martingale error exactly" in c for c in captions)
+
+
+def test_analytic_forward_check_only_under_equal(app):
+    assert any("Analytic forward (exact)" in line for line in _check_lines(app.tabs[2]))
+    assert not any("Analytic forward" in line for line in _check_lines(app.tabs[1]))
+    app.radio(key="drift_method").set_value(SHIFT_LABEL).run()
+    assert not app.exception
+    assert not any("Analytic forward" in line for line in _check_lines(app.tabs[2]))
+
+
+def test_rate_row_shows_discount_yield_and_continuous_rate(app):
+    table = app.tabs[0].table[0].value
+    how = table.loc["Risk-free rate r", "How it is computed"]
+    assert how.startswith(
+        "13-week T-bill discount yield d = 4.208%, converted to continuously compounded r = 4.289%"
+    )
+    assert table.loc["Risk-free rate r", "Value"] == "4.289%"
+
+
+def test_rate_override_is_labelled_continuous(app):
+    app.checkbox(key="override_rate").check().run()
+    assert app.number_input(key="r_pct").label == "Risk-free rate (%, continuously compounded)"
+    how = app.tabs[0].table[0].value.loc["Risk-free rate r", "How it is computed"]
+    assert how == "User override, continuously compounded"
+
+
+@pytest.mark.parametrize(
+    "ticker,start,first",
+    [("META", date(2010, 1, 1), "2012-05-18"), ("TSLA", date(2005, 1, 1), "2010-06-29")],
+)
+def test_start_before_first_trading_day_explains_effective_window(app, ticker, start, first):
+    app.selectbox(key="ticker").select(ticker)
+    app.date_input(key="start").set_value(start).run()
+    assert not app.exception and not app.error
+    note = next(i.value for i in app.info if "price history starts on" in i.value)
+    assert f"{ticker}'s price history starts on {first}" in note
+    assert f"The window used is {first} to 2024-12-31" in note
+
+
+def test_weekend_dates_need_no_note(app):
+    app.date_input(key="start").set_value(date(2023, 1, 7))  # Saturday
+    app.date_input(key="end").set_value(date(2024, 12, 29)).run()  # Sunday
+    assert not app.exception and not app.error
+    assert not any("price history starts on" in i.value for i in app.info)
+    from src import data
+
+    full, _ = data.load_snapshot_history("AAPL")
+    friday = full.loc["2024-12-27", "Close"]  # last close on or before Sunday 2024-12-29
+    assert app.tabs[0].metric[0].value == f"${friday:,.2f}"
+
+
+def test_one_month_window_prices_with_a_short_window_warning(app):
+    app.date_input(key="start").set_value(date(2024, 12, 1))
+    app.date_input(key="end").set_value(date(2024, 12, 31)).run()
+    assert not app.exception and not app.error
+    assert any(w.value.startswith("Short window: 21 closes") for w in app.warning)
+    assert len(app.tabs) == 5 and any("price (GBM" in m.label for m in app.tabs[1].metric)
+
+
+def test_future_end_date_is_rejected_by_the_picker(app):
+    from datetime import timedelta
+
+    end = app.date_input(key="end")
+    assert end.proto.max == date.today().isoformat()
+    end.set_value(date.today() + timedelta(days=30)).run()
+    assert app.date_input(key="end").value == date(2024, 12, 31)  # unchanged

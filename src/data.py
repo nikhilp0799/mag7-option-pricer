@@ -11,6 +11,7 @@ entirely and use the snapshots (prices and ^IRX), e.g. for an offline demo.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -45,8 +46,9 @@ MAG7_SHORT: dict[str, str] = {
 }
 
 OFFLINE_ENV_VAR = "MAG7_OFFLINE"
-RISK_FREE_SYMBOL = "^IRX"  # 13-week US T-bill yield, quoted in percent
-DEFAULT_RISK_FREE_RATE = 0.04
+RISK_FREE_SYMBOL = "^IRX"  # 13-week US T-bill, quoted as a bank discount yield in percent
+DEFAULT_RISK_FREE_RATE = 0.04  # continuously compounded
+TBILL_DAYS = 91  # a 13-week bill
 
 SNAPSHOT_DIR = Path(__file__).resolve().parent.parent / "data" / "snapshots"
 
@@ -266,29 +268,51 @@ def load_risk_free_history() -> tuple[pd.DataFrame | None, str]:
     return None, "default"
 
 
+def discount_yield_to_continuous(d: float, days: int = TBILL_DAYS) -> float:
+    """Continuously compounded rate of a T-bill quoted at bank discount yield ``d``.
+
+    ``d`` is a decimal (4.2% -> 0.042). The bill costs 1 - d * days / 360 per
+    dollar of face value and pays 1 after ``days`` days, so
+    r = -ln(1 - d * days / 360) * 365 / days.
+    """
+    price = 1.0 - d * days / 360.0
+    if not price > 0.0:
+        raise ValueError(f"Discount yield {d} implies a non-positive T-bill price.")
+    return -math.log(price) * 365.0 / days + 0.0  # + 0.0 turns -0.0 into 0.0
+
+
+def continuous_to_discount_yield(r: float, days: int = TBILL_DAYS) -> float:
+    """Inverse of ``discount_yield_to_continuous``: d = (1 - e^{-r days/365}) * 360 / days."""
+    return (1.0 - math.exp(-r * days / 365.0)) * 360.0 / days
+
+
 def rate_on_or_before(
     history: pd.DataFrame | None, label: str, as_of_date: DateLike = None
 ) -> tuple[float, str]:
-    """Last ^IRX close on or before ``as_of_date`` as a decimal, with its label.
+    """Last ^IRX close on or before ``as_of_date`` as a continuously compounded
+    decimal rate, with its label.
 
-    Falls back to ``(DEFAULT_RISK_FREE_RATE, "default")`` when there is no
-    history or no observation on or before the date.
+    ^IRX is a discount yield in percent; it is converted with
+    ``discount_yield_to_continuous``. Falls back to
+    ``(DEFAULT_RISK_FREE_RATE, "default")`` when there is no history or no
+    observation on or before the date.
     """
     as_of = _to_timestamp(as_of_date, "as_of")
     if history is not None:
         series = history["Close"] if as_of is None else history.loc[:as_of, "Close"]
         if not series.empty:
-            return float(series.iloc[-1]) / 100.0, label
+            return discount_yield_to_continuous(float(series.iloc[-1]) / 100.0), label
         logger.warning("Risk-free rate %s source has no data on/before %s.", label, as_of)
     return DEFAULT_RISK_FREE_RATE, "default"
 
 
 def get_risk_free_rate(as_of_date: DateLike = None) -> tuple[float, str]:
-    """Annualised risk-free rate as a decimal, and where it came from.
+    """Continuously compounded risk-free rate as a decimal, and where it came from.
 
-    Uses the last ^IRX (13-week T-bill) close on or before ``as_of_date``
-    (latest available if ``None``), converted from percent to decimal. Falls
-    back to ``data/snapshots/IRX.csv``, then to ``DEFAULT_RISK_FREE_RATE``.
+    Uses the last ^IRX (13-week T-bill discount yield) close on or before
+    ``as_of_date`` (latest available if ``None``), converted from a discount
+    yield in percent to a continuously compounded rate. Falls back to
+    ``data/snapshots/IRX.csv``, then to ``DEFAULT_RISK_FREE_RATE``.
     The label is ``"live"``, ``"snapshot"`` or ``"default"``.
     """
     history, label = load_risk_free_history()

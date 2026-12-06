@@ -306,27 +306,70 @@ def test_benchmark_comparison_rows_and_zero_se():
     assert math.isnan(put["z_score"])
 
 
+def _mart(error: float, se: float, S0: float = 100.0) -> analytics.MartingaleTest:
+    return analytics.MartingaleTest(discounted_mean=S0 + error, S0=S0, std_error=se, n=10_000)
+
+
+def test_martingale_test_matches_definition():
+    rng = np.random.default_rng(7)
+    S_T = 100.0 * np.exp(0.03 - 0.02 + 0.2 * rng.standard_normal(20_000))
+    r, T, S0 = 0.03, 1.0, 100.0
+    m = analytics.martingale_test(S_T, r, T, S0)
+    x = math.exp(-r * T) * S_T
+    se = x.std(ddof=1) / math.sqrt(x.size)
+    assert m.n == 20_000
+    assert m.discounted_mean == pytest.approx(x.mean(), rel=1e-14)
+    assert m.std_error == pytest.approx(se, rel=1e-14)
+    assert m.z == pytest.approx((x.mean() - S0) / se, rel=1e-12)
+    assert m.error == pytest.approx(x.mean() - S0)
+    assert m.pct == pytest.approx(abs(x.mean() - S0) / S0)
+    assert m.passed == (abs(m.z) <= 3.0)
+
+
+def test_martingale_test_z_threshold_and_zero_se():
+    assert _mart(0.30, 0.10).passed  # z = 3.0 exactly: passes (|z| <= 3)
+    assert not _mart(0.31, 0.10).passed
+    assert not _mart(-0.31, 0.10).passed
+    assert _mart(0.0, 0.0).z == 0.0 and _mart(0.0, 0.0).passed
+    assert math.isinf(_mart(0.1, 0.0).z) and not _mart(0.1, 0.0).passed
+
+
 def test_validation_checks_pass_and_fail():
+    # A 1% martingale error is fine when SE is large (z = 1), and a 0.1% one fails
+    # when SE is tiny (z = 10): the test is about noise, not a fixed % of S0.
     ok = analytics.validation_checks(
-        _est(10.0, 0.05), _est(5.0, 0.05), 10.02, 4.99, 0.1, 100.2, 100.0
+        _est(10.0, 0.05), _est(5.0, 0.05), 10.02, 4.99, _mart(1.0, 1.0), 1.0
     )
     assert [c.passed for c in ok] == [True, True, True, True]
     assert "Black-Scholes call" in ok[0].label
+    for check in ok[2:]:
+        assert "error +$1.0000 (1.000% of S0), z = +1.00, within Monte Carlo noise" in check.detail
 
     bad = analytics.validation_checks(
-        _est(10.0, 0.05), _est(5.0, 0.05), 11.0, 4.0, 1.0, 101.0, 100.0, benchmark_name="CF"
+        _est(10.0, 0.05), _est(5.0, 0.05), 11.0, 4.0, _mart(0.1, 0.01), 0.1, benchmark_name="CF"
     )
     assert [c.passed for c in bad] == [False, False, False, False]
     assert bad[0].label.startswith("CF call")
+    assert "z = +10.00, outside Monte Carlo noise" in bad[3].detail
+    assert [c.label for c in bad[2:]] == ["Put-call parity", "Martingale check"]
 
 
 def test_validation_zero_variance_is_not_a_failure():
     checks = analytics.validation_checks(
-        _est(90.0, 0.1), _est(0.0, 0.0), 90.05, 1e-30, 0.0, 100.0, 100.0
+        _est(90.0, 0.1), _est(0.0, 0.0), 90.05, 1e-30, _mart(0.0, 0.1), 0.0
     )
     put_check = checks[1]
     assert put_check.passed
     assert "zero width" in put_check.detail
+
+
+def test_analytic_forward_check():
+    S0, r, T = 100.0, 0.04, 2.0
+    fwd = S0 * math.exp(r * T)
+    good = analytics.analytic_forward_check(fwd * (1 + 1e-13), S0, r, T)
+    assert good.passed and good.label == "Analytic forward (exact)"
+    assert "exactly risk-neutral" in good.detail
+    assert not analytics.analytic_forward_check(fwd * (1 + 1e-6), S0, r, T).passed
 
 
 def test_implied_vol_nan_without_time_value():

@@ -226,9 +226,24 @@ def test_build_inputs_is_frozen():
 # --- validation --------------------------------------------------------------
 
 
+def test_one_month_window_is_enough():
+    def month_prices(ticker, start=None, end=None):
+        return _frame(_random_walk(19, seed=9)), SNAPSHOT_SOURCE  # the shortest calendar month
+
+    inp = params.build_inputs(
+        "AAPL",
+        "2023-02-01",
+        "2023-02-28",
+        price_loader=month_prices,
+        history_loader=fake_history,
+        rate_loader=fake_rate,
+    )
+    assert inp.n_obs == 19 < params.SHORT_WINDOW_OBSERVATIONS
+
+
 def test_too_few_rows_raises():
     def short_prices(ticker, start=None, end=None):
-        return _frame(_random_walk(29, seed=9)), SNAPSHOT_SOURCE
+        return _frame(_random_walk(params.MIN_OBSERVATIONS - 1, seed=9)), SNAPSHOT_SOURCE
 
     with pytest.raises(ValueError, match="choose a longer date range"):
         params.build_inputs(
@@ -328,4 +343,16 @@ def test_display_rows_label_full_basis_and_override():
         "60th percentile of all adjusted closes from first available date to End Date "
         f"({len(FULL)} obs)"
     )
-    assert rows["Risk-free rate r"] == "User override"
+    assert rows["Risk-free rate r"] == "User override, continuously compounded"
+    assert _build(r_override=0.02).irx_discount_yield is None
+
+
+def test_display_rows_show_discount_yield_and_continuous_rate():
+    inp = _build()  # fake_rate: r = 0.0315 from the snapshot
+    rows = {n: why for n, _, why in inp.to_display_rows()}
+    d = inp.irx_discount_yield
+    assert d == pytest.approx((1 - math.exp(-0.0315 * 91 / 365)) * 360 / 91)
+    assert rows["Risk-free rate r"].startswith(
+        f"13-week T-bill discount yield d = {d:.3%}, converted to continuously "
+        f"compounded r = {inp.r:.3%}"
+    )
