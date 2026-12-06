@@ -159,3 +159,98 @@ def test_switching_drift_method_reruns(app):
     app.radio(key="drift_method").set_value(EQUAL_LABEL).run()
     assert not app.exception
     assert "Shift c" not in _mixture_metric_labels(app)
+
+
+# --- step 7: layout, methodology, downloads, error handling, fallback ------------
+
+
+def test_how_to_expander_is_collapsed_at_top(app):
+    how_to = app.expander[0]
+    assert how_to.label == "How to use this app"
+    assert not how_to.proto.expanded
+    steps = how_to.markdown[0].value.splitlines()
+    assert len(steps) == 4 and steps[0].startswith("1. ")
+
+
+def test_footer_caption(app):
+    assert app.main.caption[-1].value == (
+        "INFO7374 Trading System Engineering · Final Project · Nikhil Pandey"
+    )
+
+
+def test_results_summary_download_in_comparison_tab(app):
+    buttons = app.tabs[3].get("download_button")
+    labels = [b.proto.label for b in buttons]
+    assert "Download results summary (CSV)" in labels
+    summary = next(b for b in buttons if b.proto.label == "Download results summary (CSV)")
+    assert summary.proto.ignore_rerun  # built only when clicked
+
+
+def test_methodology_tab_renders_all_sections(app):
+    tab = app.tabs[4]
+    heads = [h.value for h in tab.subheader]
+    assert heads == [
+        "1. Overview",
+        "2. Data",
+        "3. Input parameters",
+        "4. Component II: Geometric Brownian Motion",
+        "5. Component III: two-component normal mixture",
+        "6. Validation",
+        "7. Assumptions & limitations",
+        "8. Requirements checklist",
+        "9. References",
+    ]
+    md = " ".join(_texts(tab.markdown))
+    assert md.count("| ✅ |") == 11  # one checklist row per assignment bullet
+    assert "Robustness sweep" in md
+    assert len(tab.latex) >= 10
+    assert not tab.error and not tab.exception
+
+
+def test_no_placeholder_text_left(app):
+    everything = " ".join(
+        _texts(app.info) + _texts(app.markdown) + _texts(app.caption) + _texts(app.warning)
+    )
+    assert "Coming in step" not in everything
+
+
+def test_tab_error_is_contained(monkeypatch):
+    """An exception while drawing one tab shows an error there; the other tabs still render."""
+    from ui import tab_gbm
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("synthetic failure")
+
+    monkeypatch.setenv("MAG7_OFFLINE", "1")
+    monkeypatch.setattr(tab_gbm, "render", boom)
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT)
+    at.run()
+    assert not at.exception
+    assert any("drawing this tab" in e.value for e in at.tabs[1].error)
+    assert len(at.tabs[0].metric) == 6
+    assert any("price (mixture" in m.label for m in at.tabs[2].metric)
+
+
+def test_snapshot_fallback_when_yfinance_is_blocked(monkeypatch):
+    import streamlit as st
+
+    from src import data
+
+    def blocked(symbol):
+        raise ConnectionError("network blocked in test")
+
+    monkeypatch.delenv("MAG7_OFFLINE", raising=False)
+    monkeypatch.setattr(data, "_fetch_live", blocked)
+    st.cache_data.clear()
+    try:
+        at = AppTest.from_file(APP, default_timeout=TIMEOUT)
+        at.run()
+    finally:
+        st.cache_data.clear()  # don't leak the fallback results into other tests
+    assert not at.exception
+    assert not at.error
+    warnings = " ".join(_texts(at.warning))
+    assert "Prices: bundled snapshot" in warnings
+    assert "live data unavailable" in warnings
+    assert "MAG7_OFFLINE" not in warnings
+    assert len(at.tabs[0].metric) == 6

@@ -1,0 +1,15 @@
+# Streamlit settings for local runs and Streamlit Community Cloud.
+
+[server]
+# Do not rerun the app every time a source file is saved.
+runOnSave = false
+
+[client]
+# Hide tracebacks and exception details from visitors; they still go to the server log.
+# The spec asks for `false`, but Streamlit 1.68 deprecates booleans here and maps
+# `false` to "stacktrace" (tracebacks still shown). "none" is the non-deprecated
+# value that hides them. The app's own error boxes follow this setting too.
+showErrorDetails = "none"
+
+[browser]
+gatherUsageStats = false

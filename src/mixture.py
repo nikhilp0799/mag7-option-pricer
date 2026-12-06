@@ -732,3 +732,77 @@ def key_takeaways(inputs: PricingInputs, gbm: GBMResult, mix: MixtureResult) -> 
             f"standard errors of its closed-form benchmark, {verdict}."
         )
     return out
+
+
+SUMMARY_COLUMNS = [
+    "model",
+    "option",
+    "mc_price",
+    "std_error",
+    "ci_low",
+    "ci_high",
+    "conf",
+    "benchmark_name",
+    "benchmark",
+    "mc_minus_benchmark",
+    "implied_vol",
+    "ticker",
+    "start",
+    "end",
+    "S0",
+    "K",
+    "sigma",
+    "r",
+    "T",
+    "strike_basis",
+    "drift_method",
+    "n",
+    "seed",
+]
+
+
+def results_summary(inputs: PricingInputs, gbm: GBMResult, mix: MixtureResult) -> pd.DataFrame:
+    """One row per model x option with prices, SEs, CIs, benchmarks, implied vols
+    and the key inputs, for the downloadable results summary.
+
+    The GBM benchmark is Black-Scholes at the historical sigma, so its implied
+    vol is sigma itself; the mixture's is the BS inversion of its closed form.
+    """
+    common = {
+        "ticker": inputs.ticker,
+        "start": inputs.start,
+        "end": inputs.end,
+        "S0": inputs.S0,
+        "K": inputs.K,
+        "sigma": inputs.sigma,
+        "r": inputs.r,
+        "T": inputs.T,
+        "strike_basis": inputs.strike_basis,
+        "drift_method": mix.drift_method,
+        "n": gbm.n,
+        "seed": gbm.seed,
+    }
+    rows = []
+    for model, option, est, bench_name, bench, iv in (
+        ("GBM", "Call", gbm.call, "Black-Scholes", gbm.bs_call, inputs.sigma),
+        ("GBM", "Put", gbm.put, "Black-Scholes", gbm.bs_put, inputs.sigma),
+        ("Mixture", "Call", mix.call, "Closed form", mix.cf_call, mix.implied_vol_call),
+        ("Mixture", "Put", mix.put, "Closed form", mix.cf_put, mix.implied_vol_put),
+    ):
+        rows.append(
+            {
+                "model": model,
+                "option": option,
+                "mc_price": est.price,
+                "std_error": est.std_error,
+                "ci_low": est.ci_low,
+                "ci_high": est.ci_high,
+                "conf": est.conf,
+                "benchmark_name": bench_name,
+                "benchmark": bench,
+                "mc_minus_benchmark": est.price - bench,
+                "implied_vol": iv,
+                **common,
+            }
+        )
+    return pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
