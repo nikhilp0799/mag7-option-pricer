@@ -26,7 +26,6 @@ from datetime import date
 from functools import cache
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +42,13 @@ from src.mixture import (  # noqa: E402
     risk_neutral_params,
 )
 from src.params import STRIKE_BASES, build_inputs, log_returns  # noqa: E402
+from src.robustness import (  # noqa: E402, F401  (Z_PAIRS/MIN_ITM_PATHS re-exported)
+    MIN_ITM_PATHS,
+    RESULTS_CSV,
+    Z_PAIRS,
+    reliable_abs_z,
+    summarize,
+)
 
 TICKERS: tuple[str, ...] = tuple(data.MAG7)
 END = date(2024, 12, 31)
@@ -50,9 +56,8 @@ WINDOW_YEARS: tuple[int, ...] = (1, 2, 5)
 BASES: tuple[str, ...] = ("window", "full")
 N_PATHS = 100_000
 SEED = 42
-OUT_CSV = ROOT / "docs" / "sweep_results.csv"
+OUT_CSV = RESULTS_CSV
 ZERO_SE_TOL = 1e-6  # zero-variance payoffs: benchmark must match to this fraction of S0
-MIN_ITM_PATHS = 100  # fewer in-the-money paths than this: the CLT standard error is unreliable
 
 
 def window_start(years: int, end: date = END) -> date:
@@ -193,30 +198,6 @@ def run_sweep(
 # --- reporting ---------------------------------------------------------------------
 
 
-Z_PAIRS = (
-    ("z_gbm_call", "itm_gbm_call"),
-    ("z_gbm_put", "itm_gbm_put"),
-    ("z_mix_call", "itm_mix_call"),
-    ("z_mix_put", "itm_mix_put"),
-)
-
-
-def reliable_abs_z(results: pd.DataFrame) -> pd.DataFrame:
-    """|z| per price, NaN where the z-score is not meaningful.
-
-    A z-score needs the CLT standard error to be trustworthy, so it is kept
-    when at least ``MIN_ITM_PATHS`` paths pay off, or when no path pays off
-    (zero SE, where ``z_score`` already compares the price directly). With
-    1 to 99 paying paths, a rare event, SE itself is too noisy to judge.
-    """
-    out = {}
-    for z_col, itm_col in Z_PAIRS:
-        itm = results[itm_col]
-        ok = (itm >= MIN_ITM_PATHS) | (itm == 0)
-        out[z_col] = results[z_col].abs().where(ok)
-    return pd.DataFrame(out, index=results.index)
-
-
 def summary_table(results: pd.DataFrame) -> pd.DataFrame:
     """Compact per-case view for printing."""
     ok = results[results["error"] == ""].copy()
@@ -241,29 +222,21 @@ def summary_table(results: pd.DataFrame) -> pd.DataFrame:
 
 
 def print_summary(results: pd.DataFrame) -> None:
-    errors = results[results["error"] != ""]
     view = summary_table(results)
     with pd.option_context("display.width", 160, "display.max_rows", 200):
         print(view.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
-    ok = results[results["error"] == ""]
-    z = reliable_abs_z(ok)
-    skipped = int(z.isna().to_numpy().sum())
-    mart = 100 * ok[["gbm_martingale_pct", "mix_martingale_pct"]].to_numpy().max()
-    win = ok[ok["basis"] == "window"]
+    sm = summarize(results)
     print()
-    print(f"cases: {len(results)}, errors: {len(errors)}")
+    print(f"cases: {sm.n_cases}, errors: {sm.n_errors}")
     print(
-        f"max |z| over MC prices: {np.nanmax(z.to_numpy()):.2f}; prices with |z| > 4: "
-        f"{int((z > 4).to_numpy().sum())}; rare-event prices skipped "
-        f"(1-{MIN_ITM_PATHS - 1} paying paths): {skipped}"
+        f"max |z| over MC prices: {sm.max_abs_z:.2f}; prices with |z| > 4: {sm.n_z_over_4}; "
+        f"rare-event prices skipped (1-{MIN_ITM_PATHS - 1} paying paths): {sm.n_z_skipped}"
     )
-    print(f"max martingale error: {mart:.3f}% of S0")
-    print(
-        f"window basis IV/sigma: {win['iv_ratio'].min():.3f} to {win['iv_ratio'].max():.3f} "
-        f"(old shift method: {win['iv_shift_ratio'].min():.3f} to "
-        f"{win['iv_shift_ratio'].max():.3f})"
-    )
-    for _, e in errors.iterrows():
+    print(f"max martingale error: {100 * sm.max_martingale_pct:.3f}% of S0")
+    lo, hi = sm.iv_ratio_range
+    slo, shi = sm.iv_shift_ratio_range
+    print(f"window basis IV/sigma: {lo:.3f} to {hi:.3f} (old shift method: {slo:.3f} to {shi:.3f})")
+    for _, e in results[results["error"] != ""].iterrows():
         print(f"ERROR {e['ticker']} {e['window']} {e['basis']}: {e['error']}")
 
 

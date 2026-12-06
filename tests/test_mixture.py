@@ -458,3 +458,30 @@ def test_describe_tails_follows_the_numbers(synthetic_result):
         assert all(k in text for k in fatter)
     else:
         assert "less tail mass" in text
+
+
+# --- results summary (tab ④ download) -----------------------------------------
+
+
+def test_results_summary_has_one_row_per_model_and_option(synthetic_result):
+    g = gbm.price_gbm(INPUTS, n=20_000, seed=7)
+    m = synthetic_result
+    out = mixture.results_summary(INPUTS, g, m)
+    assert list(out.columns) == mixture.SUMMARY_COLUMNS
+    assert list(zip(out["model"], out["option"], strict=True)) == [
+        ("GBM", "Call"),
+        ("GBM", "Put"),
+        ("Mixture", "Call"),
+        ("Mixture", "Put"),
+    ]
+    gbm_call, mix_put = out.iloc[0], out.iloc[3]
+    assert gbm_call["mc_price"] == g.call.price
+    assert gbm_call["benchmark"] == g.bs_call
+    assert gbm_call["implied_vol"] == INPUTS.sigma
+    assert mix_put["ci_low"] == m.put.ci_low and mix_put["ci_high"] == m.put.ci_high
+    assert mix_put["benchmark"] == m.cf_put
+    assert mix_put["implied_vol"] == m.implied_vol_put
+    assert np.allclose(out["mc_minus_benchmark"], out["mc_price"] - out["benchmark"])
+    assert (out["S0"] == INPUTS.S0).all() and (out["K"] == INPUTS.K).all()
+    assert (out["drift_method"] == m.drift_method).all()
+    assert (out["n"] == g.n).all()
