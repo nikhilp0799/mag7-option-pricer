@@ -57,8 +57,10 @@ checklist.*
   - Convergence tables.
   - A GBM-vs-mixture price comparison and the implied-vol smile.
   - A downloadable results summary (CSV).
-- **Built-in validation.** Every run checks that the benchmark is inside each CI, put-call
-  parity and the martingale condition, with ✅ or ⚠️ for each.
+- **Built-in validation.** Every run checks that the benchmark is inside each CI, and tests
+  put-call parity and the martingale condition against Monte Carlo noise (|z| ≤ 3), with ✅
+  or ⚠️ for each. Under the default drift it also shows the exact analytic check
+  E[S_T] = S0·e^(rT).
 - **Methodology tab.** The method written for a reader, with live sweep evidence and the
   requirements checklist.
 
@@ -84,7 +86,9 @@ MAG7_OFFLINE=1 streamlit run app.py
 ## Requirements checklist
 
 Each assignment bullet, quoted exactly, with where the app does it. The same table is in tab
-⑤ Methodology.
+⑤ Methodology. [docs/REQUIREMENTS_AUDIT.md](docs/REQUIREMENTS_AUDIT.md) goes further: for
+each bullet it gives the code, the values the app shows for the default inputs and the tests
+that cover it, followed by a walkthrough of edge cases.
 
 | Component | Requirement (quoted from the assignment) | Where in the app | Done |
 |---|---|---|:-:|
@@ -110,7 +114,10 @@ The full method, with every formula, is in the app's **⑤ Methodology** tab. In
     default reading of "the entire price history"; the full history up to the End Date is an
     option, and neither basis looks ahead.
   - σ is the sample standard deviation (ddof = 1) of daily log returns × √252.
-  - r is the 13-week T-bill (^IRX) on or before the End Date.
+  - r is the 13-week T-bill (^IRX) on or before the End Date. ^IRX is quoted as a bank
+    discount yield d, so the data layer converts it to a continuously compounded rate,
+    r = −ln(1 − d·91/360)·365/91 (d = 4.208% on 2024-12-31 gives r = 4.289%). A user
+    override is taken as a continuously compounded rate.
   - T is a user input (default 1 year).
 - **GBM.**
   - S_T = S0·exp((r − σ²/2)T + σ√T·Z) for 100,000 standard normals Z.
@@ -124,6 +131,13 @@ The full method, with every formula, is in the app's **⑤ Methodology** tab. In
     the common shift.
   - Paths are simulated in two stages on the same Z as GBM and priced against the closed
     form for a mixture of lognormals.
+- **Validation checks.**
+  - The benchmark (Black-Scholes or the mixture closed form) must lie inside each 95% CI.
+  - Martingale: z = (e^(−rT)·mean(S_T) − S0) / SE_M with SE_M = std(e^(−rT)·S_T)/√N; it
+    passes when |z| ≤ 3. A fixed tolerance in % of S0 would fail correct but very dispersed
+    models and pass biased ones at large N.
+  - Put-call parity: the Monte Carlo parity gap equals the martingale error exactly
+    (C − P = e^(−rT)·(mean S_T − K)), so it uses the same z.
 - **Why per-regime is the default.** The common shift keeps the historical drift gap between
   regimes, which grows with T and can let a noisy drift estimate set the price. Across the
   robustness sweep, mixture implied vol ÷ σ is 0.83–1.33× under per-regime and 0.88–12.9×
@@ -140,10 +154,11 @@ ruff check . && ruff format --check .
 ```
 
 The suite runs fully offline on the bundled snapshots. It covers:
-- the data layer and snapshot fallback;
+- the data layer, snapshot fallback, the ^IRX discount-yield conversion and the snapshot
+  builder;
 - parameter estimation;
 - both pricers against their closed forms;
-- implied vol and the smile;
+- the martingale/parity z-test, implied vol and the smile;
 - every figure;
 - the Methodology tab and this README's checklist;
 - the UI headlessly through Streamlit's `AppTest`: every tab, input changes, error handling,
@@ -155,8 +170,10 @@ written to `docs/sweep_results.csv`; `--bases window` runs the window basis only
 Methodology tab reads its figures from that CSV. Results:
 - No case raised an error.
 - Every reliable Monte Carlo price is within 4 standard errors of its closed form.
-- The largest martingale error is 0.66% of S0, for META 2y, where the mixture fit is nearly
-  degenerate and the app shows a warning.
+- Every martingale check passes: the largest |z| is 1.07, across 84 model runs (GBM and
+  mixture in each case). The largest error as a share of S0 is 0.66%, for META 2y (the
+  default dates), where the mixture has a rare, very volatile regime; its z is +0.83, well
+  within Monte Carlo noise.
 
 **Regenerating data.**
 
@@ -207,11 +224,12 @@ scripts/
   build_snapshot.py        Rebuilds data/snapshots/*.csv
   sweep.py                 Robustness sweep -> docs/sweep_results.csv
 data/snapshots/            Offline CSV histories (Mag 7 + ^IRX)
-docs/                      Screenshots and sweep results
+docs/                      Screenshots, sweep results and the requirements audit
 tests/                     pytest suite
 .streamlit/config.toml     Streamlit server/client settings
 requirements.txt           Runtime dependencies
 requirements-dev.txt       Runtime + pytest and ruff
+LICENSE                    MIT
 ```
 
 ## Assumptions & limitations
@@ -227,8 +245,8 @@ requirements-dev.txt       Runtime + pytest and ruff
   switching.
 - **The 60th-percentile strike** follows the window's trend, so in strongly trending windows
   (and especially on the full-history basis) the options can be deep in or out of the money.
-- **^IRX** is a discount-basis T-bill yield used directly as a continuously compounded rate.
-- **Data constraints.** The window needs at least 30 trading days, and T is at most 10 years.
+- **Data constraints.** The window needs at least 15 trading days (any calendar month works),
+  and the app warns that estimates are noisy below 60; T is at most 10 years.
 
 ## References
 
@@ -243,6 +261,10 @@ requirements-dev.txt       Runtime + pytest and ruff
 - Melick, W. R. and Thomas, C. P. (1997). Recovering an Asset's Implied PDF from Option
   Prices: An Application to Crude Oil during the Gulf Crisis. *Journal of Financial and
   Quantitative Analysis*, 32(1).
+
+## License
+
+[MIT](LICENSE) © 2026 Nikhil Pandey
 
 ## Author
 

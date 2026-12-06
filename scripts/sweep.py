@@ -7,8 +7,9 @@ snapshots only, the default mixture drift method, N = 100,000 and seed 42:
     build_inputs -> price_gbm -> price_mixture
 
 and record the inputs, all prices, the mixture implied vol (also under the
-old "shift" drift method, from the closed form), dBIC, warnings, and the
-Monte Carlo z-scores against each closed-form benchmark.
+old "shift" drift method, from the closed form), dBIC, warnings, the
+Monte Carlo z-scores against each closed-form benchmark, and the martingale
+error with its sampling-noise z-score.
 
 Usage:
     python scripts/sweep.py                  # full sweep -> docs/sweep_results.csv
@@ -33,7 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src import data  # noqa: E402
-from src.analytics import MCEstimate, implied_volatility  # noqa: E402
+from src.analytics import MARTINGALE_Z_MAX, MCEstimate, implied_volatility  # noqa: E402
 from src.gbm import price_gbm  # noqa: E402
 from src.mixture import (  # noqa: E402
     DEFAULT_DRIFT_METHOD,
@@ -168,6 +169,8 @@ def run_case(
             itm_mix_put=int((m.put_payoff > 0).sum()),
             gbm_martingale_pct=abs(g.martingale_error) / S0,
             mix_martingale_pct=abs(m.martingale_error) / S0,
+            gbm_martingale_z=g.martingale.z,
+            mix_martingale_z=m.martingale.z,
             drift_method=m.drift_method,
             warnings=" | ".join(m.warnings),
             error="",
@@ -203,6 +206,7 @@ def summary_table(results: pd.DataFrame) -> pd.DataFrame:
     ok = results[results["error"] == ""].copy()
     ok["max|z|"] = reliable_abs_z(ok).max(axis=1)
     ok["mart%"] = 100 * ok[["gbm_martingale_pct", "mix_martingale_pct"]].max(axis=1)
+    ok["mart|z|"] = ok[["gbm_martingale_z", "mix_martingale_z"]].abs().max(axis=1)
     cols = {
         "ticker": "ticker",
         "window": "win",
@@ -217,6 +221,7 @@ def summary_table(results: pd.DataFrame) -> pd.DataFrame:
         "n_warnings": "warn",
         "max|z|": "max|z|",
         "mart%": "mart%",
+        "mart|z|": "mart|z|",
     }
     return ok[list(cols)].rename(columns=cols)
 
@@ -232,7 +237,11 @@ def print_summary(results: pd.DataFrame) -> None:
         f"max |z| over MC prices: {sm.max_abs_z:.2f}; prices with |z| > 4: {sm.n_z_over_4}; "
         f"rare-event prices skipped (1-{MIN_ITM_PATHS - 1} paying paths): {sm.n_z_skipped}"
     )
-    print(f"max martingale error: {100 * sm.max_martingale_pct:.3f}% of S0")
+    print(
+        f"max martingale error: {100 * sm.max_martingale_pct:.3f}% of S0; "
+        f"max martingale |z|: {sm.max_martingale_abs_z:.2f} "
+        f"({sm.n_martingale_fail} cases with |z| > {MARTINGALE_Z_MAX:g})"
+    )
     lo, hi = sm.iv_ratio_range
     slo, shi = sm.iv_shift_ratio_range
     print(f"window basis IV/sigma: {lo:.3f} to {hi:.3f} (old shift method: {slo:.3f} to {shi:.3f})")

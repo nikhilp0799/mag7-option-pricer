@@ -16,7 +16,7 @@ CASES = [(t, y) for t in sweep.TICKERS for y in sweep.WINDOW_YEARS]
 IDS = [f"{t}-{y}y" for t, y in CASES]
 IV_RATIO_BOUNDS = (0.8, 1.6)
 MAX_Z = 4.0
-MAX_MARTINGALE = 0.01  # 1% of S0
+MAX_MARTINGALE_Z = 3.0  # the app's sampling-noise threshold
 
 
 def _check_common(row: dict) -> None:
@@ -26,8 +26,8 @@ def _check_common(row: dict) -> None:
         itm = row[itm_col]
         if itm == 0 or itm >= sweep.MIN_ITM_PATHS:  # skip rare events: SE unreliable
             assert abs(row[z_col]) < MAX_Z, (z_col, row[z_col], itm)
-    assert row["gbm_martingale_pct"] < MAX_MARTINGALE
-    assert row["mix_martingale_pct"] < MAX_MARTINGALE
+    assert abs(row["gbm_martingale_z"]) <= MAX_MARTINGALE_Z, row["gbm_martingale_z"]
+    assert abs(row["mix_martingale_z"]) <= MAX_MARTINGALE_Z, row["mix_martingale_z"]
 
 
 @pytest.mark.parametrize("ticker,years", CASES, ids=IDS)

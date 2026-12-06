@@ -14,6 +14,7 @@ paths were generated, so the GBM and normal-mixture engines both reuse them.
 * ``binned_histogram``  - pre-binned histogram (so the UI never ships raw draws).
 * ``terminal_summary`` / ``tail_probabilities`` - summaries of simulated S_T.
 * ``benchmark_comparison`` / ``validation_checks`` - MC vs a closed-form benchmark.
+* ``martingale_test``   - sampling-noise (z) test of E[e^{-rT} S_T] = S0.
 """
 
 from __future__ import annotations
@@ -443,10 +444,62 @@ def benchmark_comparison(estimates: Mapping[str, tuple[MCEstimate, float]]) -> p
     return pd.DataFrame(rows, columns=BENCHMARK_COLUMNS)
 
 
-VALIDATION_TOL = 0.005  # parity and martingale checks: 0.5% of S0
+MARTINGALE_Z_MAX = 3.0  # parity and martingale checks pass when |z| <= 3
 # Benchmark vs a zero-width CI, as a fraction of S0. When no path pays off, a
 # closed form below ~1/N of resolution (e.g. $1e-5 on a $200 stock) is expected.
 ZERO_VARIANCE_ABS_TOL = 1e-6
+FORWARD_REL_TOL = 1e-10  # analytic E[S_T] vs S0 e^{rT}: equal up to rounding
+
+
+@dataclass(frozen=True)
+class MartingaleTest:
+    """Is e^{-rT} mean(S_T) = S0 up to Monte Carlo noise?
+
+    ``std_error`` is SE_M = std(e^{-rT} S_T, ddof=1) / sqrt(N) and
+    ``z = (e^{-rT} mean(S_T) - S0) / SE_M``. The MC put-call parity gap equals
+    ``error`` identically (C - P = e^{-rT}(mean S_T - K)), so the same z tests both.
+    """
+
+    discounted_mean: float
+    S0: float
+    std_error: float
+    n: int
+    z_max: float = MARTINGALE_Z_MAX
+
+    @property
+    def error(self) -> float:
+        """e^{-rT} mean(S_T) - S0 (signed)."""
+        return self.discounted_mean - self.S0
+
+    @property
+    def pct(self) -> float:
+        """|error| as a fraction of S0."""
+        return abs(self.error) / self.S0
+
+    @property
+    def z(self) -> float:
+        """error / SE_M; 0 or +/-inf when SE_M is zero."""
+        if self.std_error > 0:
+            return self.error / self.std_error
+        return 0.0 if self.error == 0 else math.copysign(math.inf, self.error)
+
+    @property
+    def passed(self) -> bool:
+        return abs(self.z) <= self.z_max
+
+
+def martingale_test(
+    S_T, r: float, T: float, S0: float, z_max: float = MARTINGALE_Z_MAX
+) -> MartingaleTest:
+    """Sampling-noise test of the risk-neutral martingale condition E[e^{-rT} S_T] = S0."""
+    x = math.exp(-r * T) * _as_payoff_array(S_T)
+    return MartingaleTest(
+        discounted_mean=float(x.mean()),
+        S0=float(S0),
+        std_error=float(x.std(ddof=1) / math.sqrt(x.size)),
+        n=int(x.size),
+        z_max=z_max,
+    )
 
 
 @dataclass(frozen=True)
@@ -479,38 +532,65 @@ def _ci_check(kind: str, est: MCEstimate, bench: float, name: str, S0: float) ->
     )
 
 
+def noise_verdict(test: MartingaleTest) -> str:
+    """'error $x (y% of S0), z = z, within/outside Monte Carlo noise'."""
+    where = "within" if test.passed else "outside"
+    return (
+        f"error {_signed_money(test.error)} ({test.pct:.3%} of S0), z = {test.z:+.2f}, "
+        f"{where} Monte Carlo noise"
+    )
+
+
 def validation_checks(
     call: MCEstimate,
     put: MCEstimate,
     bench_call: float,
     bench_put: float,
+    martingale: MartingaleTest,
     mc_parity_gap: float,
-    discounted_mean_st: float,
-    S0: float,
     benchmark_name: str = "Black-Scholes",
-    tol: float = VALIDATION_TOL,
 ) -> list[Check]:
     """Benchmark inside each CI, put-call parity and the martingale condition.
 
-    Parity passes when |C - P - (S0 - K e^{-rT})| < tol * S0; the martingale
-    check passes when |e^{-rT} mean(S_T) - S0| < tol * S0.
+    Parity and martingale are sampling-noise tests: each passes when
+    |z| <= ``martingale.z_max`` with z = (e^{-rT} mean(S_T) - S0) / SE_M.
+    The MC parity gap C - P - (S0 - K e^{-rT}) equals the martingale error
+    identically, so both use the same z.
     """
-    parity_pct = abs(mc_parity_gap) / S0
-    mart_err = discounted_mean_st - S0
-    mart_pct = abs(mart_err) / S0
+    S0 = martingale.S0
+    verdict = noise_verdict(martingale)
+    rule = f"pass if |z| ≤ {martingale.z_max:g}, SE = ${martingale.std_error:,.4f}"
     return [
         _ci_check("call", call, bench_call, benchmark_name, S0),
         _ci_check("put", put, bench_put, benchmark_name, S0),
         Check(
             "Put-call parity",
-            parity_pct < tol,
-            f"C − P − (S0 − K·e^(−rT)) = {_signed_money(mc_parity_gap)}, {parity_pct:.3%} of S0 "
-            f"(pass if < {tol:.1%})",
+            martingale.passed,
+            f"C − P − (S0 − K·e^(−rT)) = {_signed_money(mc_parity_gap)}: {verdict} ({rule})",
         ),
         Check(
             "Martingale check",
-            mart_pct < tol,
-            f"e^(−rT)·mean(S_T) = ${discounted_mean_st:,.4f} vs S0 = ${S0:,.4f}, "
-            f"off by {mart_pct:.3%} (pass if < {tol:.1%})",
+            martingale.passed,
+            f"e^(−rT)·mean(S_T) = ${martingale.discounted_mean:,.4f} vs S0 = ${S0:,.4f}: "
+            f"{verdict} ({rule})",
         ),
     ]
+
+
+PARITY_NOTE = (
+    "The Monte Carlo parity gap equals the martingale error exactly, because "
+    "C − P = e^(−rT)·(mean S_T − K), so both checks use the same z."
+)
+
+
+def analytic_forward_check(expected_st: float, S0: float, r: float, T: float) -> Check:
+    """Exact check that the model's analytic E[S_T] equals the forward S0 e^{rT}."""
+    fwd = forward_price(S0, r, T)
+    rel = abs(expected_st - fwd) / fwd
+    return Check(
+        "Analytic forward (exact)",
+        rel <= FORWARD_REL_TOL,
+        f"model E[S_T] = ${expected_st:,.6f} vs S0·e^(rT) = ${fwd:,.6f} "
+        f"(relative difference {rel:.1e}): the model is exactly risk-neutral, "
+        "so only the Monte Carlo estimate above is noisy",
+    )

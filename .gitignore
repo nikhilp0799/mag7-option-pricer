@@ -1,15 +1,39 @@
 # Virtual environment
 .venv/
 venv/
+env/
 
-# Python caches
+# Python caches and build output
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+*.egg-info/
+build/
+dist/
 
-# OS
+# Test coverage
+.coverage
+.coverage.*
+htmlcov/
+
+# Logs and scratch files
+*.log
+nohup.out
+*.tmp
+*.bak
+*.swp
+*~
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Editors and OS
+.vscode/
+.idea/
 .DS_Store
+Thumbs.db
 
-# Streamlit secrets
+# Secrets
+.env
 .streamlit/secrets.toml

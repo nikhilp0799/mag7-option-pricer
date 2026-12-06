@@ -51,8 +51,10 @@ from scipy.stats import norm
 from sklearn.mixture import GaussianMixture
 
 from src.analytics import (
+    MartingaleTest,
     MCEstimate,
     implied_volatility,
+    martingale_test,
     mc_estimate,
     parity_gap,
     tail_probabilities,
@@ -341,7 +343,9 @@ class MixtureResult:
     """Output of a mixture Monte Carlo run with the closed-form benchmark.
 
     Errors are MC minus closed form (signed). As with GBM, the MC parity gap
-    equals ``martingale_error`` identically, because C - P = e^{-rT}(mean S_T - K).
+    equals ``martingale_error`` identically, because C - P = e^{-rT}(mean S_T - K),
+    and ``martingale`` tests it against Monte Carlo noise. ``expected_ST`` is the
+    model's analytic E[S_T], equal to S0 e^{rT} under both drift methods.
     """
 
     fit: MixtureFit
@@ -364,6 +368,8 @@ class MixtureResult:
     mc_parity_gap: float
     discounted_mean_ST: float
     martingale_error: float
+    martingale: MartingaleTest
+    expected_ST: float
     regime_fraction: float
     implied_vol_call: float
     implied_vol_put: float
@@ -459,7 +465,8 @@ def price_mixture(
     cf_call, cf_put = mixture_closed_form(S0, K, r, T, rn)
     iv_call = implied_volatility(cf_call, S0, K, r, T, kind="call")
     iv_put = implied_volatility(cf_put, S0, K, r, T, kind="put")
-    discounted_mean_st = float(math.exp(-r * T) * S_T.mean())
+    mart = martingale_test(S_T, r, T, S0)
+    discounted_mean_st = mart.discounted_mean
 
     return MixtureResult(
         fit=fit,
@@ -482,6 +489,8 @@ def price_mixture(
         mc_parity_gap=parity_gap(call.price, put.price, S0, K, r, T),
         discounted_mean_ST=discounted_mean_st,
         martingale_error=discounted_mean_st - S0,
+        martingale=mart,
+        expected_ST=expected_terminal_price(S0, rn),
         regime_fraction=float(np.mean(labels == 1)),
         implied_vol_call=iv_call,
         implied_vol_put=iv_put,

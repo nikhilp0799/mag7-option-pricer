@@ -91,12 +91,16 @@ def render() -> Settings:
             "End Date. It never uses later prices, but split-adjusted prices from decades "
             "ago can make K far below S0."
         )
-        st.caption("Risk-free rate: by default the 13-week T-bill (^IRX) on the End Date.")
+        st.caption(
+            "Risk-free rate: by default the 13-week T-bill (^IRX) on the End Date, converted "
+            "from its discount yield to a continuously compounded rate. An override is used "
+            "as entered, as a continuously compounded rate."
+        )
         override = st.checkbox("Override rate", value=False, key="override_rate")
         r_override = None
         if override:
             r_pct = st.number_input(
-                "Risk-free rate (%)",
+                "Risk-free rate (%, continuously compounded)",
                 min_value=-5.0,
                 max_value=25.0,
                 value=4.0,

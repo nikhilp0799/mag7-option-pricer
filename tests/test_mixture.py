@@ -286,6 +286,14 @@ def test_mc_martingale_and_regime_fraction(synthetic_result):
     assert res.martingale_error == pytest.approx(res.discounted_mean_ST - INPUTS.S0)
     assert abs(res.regime_fraction - res.fit.weights[0]) < 0.01
     assert res.mc_parity_gap == pytest.approx(res.martingale_error, abs=1e-9)
+    m = res.martingale
+    x = math.exp(-INPUTS.r * INPUTS.T) * res.S_T
+    assert m.std_error == pytest.approx(x.std(ddof=1) / math.sqrt(res.n), rel=1e-12)
+    assert m.z == pytest.approx(res.martingale_error / m.std_error)
+    assert m.passed
+    # The model is exact: analytic E[S_T] equals the forward to rounding error.
+    fwd = INPUTS.S0 * math.exp(INPUTS.r * INPUTS.T)
+    assert res.expected_ST == pytest.approx(fwd, rel=1e-12)
 
 
 def test_common_random_numbers_with_gbm(synthetic_result):

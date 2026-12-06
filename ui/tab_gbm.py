@@ -111,9 +111,9 @@ def render(inputs: PricingInputs, result: GBMResult | None, settings: Settings, 
             result.put,
             result.bs_call,
             result.bs_put,
+            result.martingale,
             result.mc_parity_gap,
-            result.discounted_mean_ST,
-            inputs.S0,
             benchmark_name="Black-Scholes",
-        )
+        ),
+        note=analytics.PARITY_NOTE,
     )

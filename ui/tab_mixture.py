@@ -257,18 +257,21 @@ def render(
         "CF",
         extra={"Implied vol": [fmt_pct(v) for v in ivs]},
     )
-    render_checks(
-        analytics.validation_checks(
-            result.call,
-            result.put,
-            result.cf_call,
-            result.cf_put,
-            result.mc_parity_gap,
-            result.discounted_mean_ST,
-            inputs.S0,
-            benchmark_name="Closed-form",
-        )
+    checks = analytics.validation_checks(
+        result.call,
+        result.put,
+        result.cf_call,
+        result.cf_put,
+        result.martingale,
+        result.mc_parity_gap,
+        benchmark_name="Closed-form",
     )
+    if result.drift_method == "equal":
+        # Next to the noisy MC martingale check: the model itself is exact.
+        checks.append(
+            analytics.analytic_forward_check(result.expected_ST, inputs.S0, inputs.r, inputs.T)
+        )
+    render_checks(checks, note=analytics.PARITY_NOTE)
     iv = result.implied_vol_call
     cols = st.columns(3)
     cols[0].metric("Black-Scholes implied vol (mixture)", fmt_pct(iv))
