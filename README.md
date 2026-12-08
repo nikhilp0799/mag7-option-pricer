@@ -186,7 +186,7 @@ python scripts/sweep.py            # rerun the sweep (rewrites docs/sweep_result
 
 1. Push to GitHub.
 2. On [Streamlit Community Cloud](https://share.streamlit.io), choose **New app**.
-3. Select repository `nikhilp0799/mag7-option-pricer`, branch `main`, main file `app.py`.
+3. Select this repository, branch `main`, main file `app.py`.
 4. Under **Advanced settings**, choose **Python 3.11**.
 5. Click **Deploy**.
 
