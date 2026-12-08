@@ -173,9 +173,7 @@ def test_how_to_expander_is_collapsed_at_top(app):
 
 
 def test_footer_caption(app):
-    assert app.main.caption[-1].value == (
-        "INFO7374 Trading System Engineering · Final Project · Nikhil Pandey"
-    )
+    assert app.main.caption[-1].value == "INFO7374 Trading System Engineering · Final Project"
 
 
 def test_results_summary_download_in_comparison_tab(app):

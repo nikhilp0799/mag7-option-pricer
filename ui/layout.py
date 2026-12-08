@@ -8,7 +8,7 @@ from src import data
 from src.params import SHORT_WINDOW_OBSERVATIONS, PricingInputs
 
 APP_TITLE = "Magnificent 7 Option Pricer"
-FOOTER = "INFO7374 Trading System Engineering · Final Project · Nikhil Pandey"
+FOOTER = "INFO7374 Trading System Engineering · Final Project"
 HOW_TO_STEPS = (
     "**Pick a stock and a date range** in the sidebar (Component I). The window sets S0, "
     "the 60th-percentile strike K, σ and r.",

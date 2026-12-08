@@ -3,7 +3,7 @@
 A Streamlit app that prices European call and put options on any Magnificent 7 stock by Monte Carlo
 simulation, under Geometric Brownian Motion and under a two-component normal mixture of returns.
 
-**Live demo:** <STREAMLIT_URL>
+**Live demo:** https://mag7-option-pricer.streamlit.app
 
 Final project for INFO7374 Trading System Engineering.
 
@@ -264,8 +264,4 @@ LICENSE                    MIT
 
 ## License
 
-[MIT](LICENSE) © 2026 Nikhil Pandey
-
-## Author
-
-Nikhil Pandey · INFO7374 Trading System Engineering · Final Project
+[MIT](LICENSE)
