@@ -468,7 +468,7 @@ def test_describe_tails_follows_the_numbers(synthetic_result):
         assert "less tail mass" in text
 
 
-# --- results summary (tab ④ download) -----------------------------------------
+# --- results summary (tab 4 download) -----------------------------------------
 
 
 def test_results_summary_has_one_row_per_model_and_option(synthetic_result):

@@ -38,7 +38,7 @@ def test_requirements_quote_every_bullet_exactly_once():
 def test_requirements_markdown_has_a_row_per_bullet():
     rows = tab_methodology.requirements_markdown().splitlines()[2:]
     assert len(rows) == len(ASSIGNMENT_BULLETS)
-    assert all(r.endswith("| ✅ |") for r in rows)
+    assert all(r.endswith("| Done |") for r in rows)
 
 
 def test_readme_contains_the_checklist():

@@ -8,14 +8,16 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from ui.format import PASS_MARK, WARN_MARK
+
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 TIMEOUT = 120
 TAB_LABELS = [
-    "① Data & Parameters",
-    "② GBM Monte Carlo",
-    "③ Mixture Monte Carlo",
-    "④ Convergence & Comparison",
-    "⑤ Methodology",
+    "1. Data & Parameters",
+    "2. GBM Monte Carlo",
+    "3. Mixture Monte Carlo",
+    "4. Convergence & Comparison",
+    "5. Methodology",
 ]
 
 
@@ -115,7 +117,7 @@ def test_simulation_tabs_render_with_key_headings(app):
     md = " ".join(_texts(app.markdown))
     assert "Validation checks" in md
     assert "Key takeaways" in md
-    assert "⚠️" not in md  # every check passes on the default inputs
+    assert WARN_MARK not in md  # every check passes on the default inputs
 
 
 def test_full_basis_shows_zero_variance_info(app):
@@ -199,7 +201,7 @@ def test_methodology_tab_renders_all_sections(app):
         "9. References",
     ]
     md = " ".join(_texts(tab.markdown))
-    assert md.count("| ✅ |") == 11  # one checklist row per assignment bullet
+    assert md.count("| Done |") == 11  # one checklist row per assignment bullet
     assert "Robustness sweep" in md
     assert len(tab.latex) >= 10
     assert not tab.error and not tab.exception
@@ -258,7 +260,11 @@ def test_snapshot_fallback_when_yfinance_is_blocked(monkeypatch):
 
 
 def _check_lines(tab) -> list[str]:
-    md = next(m.value for m in tab.markdown if m.value.startswith("- ✅") or "- ⚠️" in m.value)
+    md = next(
+        m.value
+        for m in tab.markdown
+        if m.value.startswith(f"- {PASS_MARK}") or f"- {WARN_MARK}" in m.value
+    )
     return md.splitlines()
 
 
@@ -269,7 +275,7 @@ def test_martingale_and_parity_checks_use_z(app, ticker):
     assert not app.exception and not app.error
     for tab in (app.tabs[1], app.tabs[2]):
         lines = _check_lines(tab)
-        assert all(line.startswith("- ✅") for line in lines), lines
+        assert all(line.startswith(f"- {PASS_MARK}") for line in lines), lines
         parity = next(line for line in lines if "Put-call parity" in line)
         mart = next(line for line in lines if "Martingale check" in line)
         for line in (parity, mart):

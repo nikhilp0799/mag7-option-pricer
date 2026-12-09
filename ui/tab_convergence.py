@@ -1,4 +1,4 @@
-"""Tab ④: Monte Carlo convergence and the GBM-vs-mixture comparison."""
+"""Tab 4: Monte Carlo convergence and the GBM-vs-mixture comparison."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def render(
     ]
     paths = {name: analytics.convergence_path(pay) for name, pay, *_ in series}
 
-    st.subheader("Section A — Convergence")
+    st.subheader("Section A: Convergence")
     st.caption(
         "Running Monte Carlo estimate as more paths are averaged (first n draws), with its "
         "95% confidence band and the exact benchmark."
@@ -87,7 +87,7 @@ def render(
             for name, pay, bench, label, *_ in pair:
                 convergence_table_view(pay, bench, g.n, f"{name} (benchmark: {label})")
 
-    st.subheader("Section B — GBM vs Mixture comparison")
+    st.subheader("Section B: GBM vs Mixture comparison")
     st.caption("Both models use the same S0, K, r, T and the same standard normal draws.")
     comp = mixture.model_comparison(g, m)
     st.dataframe(

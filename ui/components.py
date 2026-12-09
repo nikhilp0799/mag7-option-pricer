@@ -62,7 +62,7 @@ def chart(fig) -> None:
 
 def step(number: int, title: str, caption: str) -> None:
     """Sub-section heading quoting the assignment step, plus a one-line caption."""
-    st.subheader(f"Step {number} — {title}")
+    st.subheader(f"Step {number}: {title}")
     st.caption(caption)
 
 

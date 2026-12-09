@@ -1,4 +1,4 @@
-"""Tab ②: Component II, the GBM Monte Carlo pricer, one section per assignment step."""
+"""Tab 2: Component II, the GBM Monte Carlo pricer, one section per assignment step."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def render(inputs: PricingInputs, result: GBMResult | None, settings: Settings, 
         return
     st.caption(
         "Component II: price the options by simulating terminal prices under risk-neutral "
-        "Geometric Brownian Motion, using S0, K, σ, r and T from tab ①."
+        "Geometric Brownian Motion, using S0, K, σ, r and T from tab 1."
     )
 
     step(
