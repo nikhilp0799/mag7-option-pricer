@@ -29,4 +29,7 @@ def test_num_and_pct_handle_nan():
 
 def test_check_lines_marks_pass_and_fail():
     text = fmt.check_lines([Check("A", True, "fine"), Check("B", False, "off")])
-    assert text.splitlines() == ["- ✅ **A**: fine", "- ⚠️ **B**: off"]
+    assert text.splitlines() == [
+        f"- {fmt.PASS_MARK} **A**: fine",
+        f"- {fmt.WARN_MARK} **B**: off",
+    ]

@@ -39,9 +39,15 @@ def fmt_pct(x: float, digits: int = 2) -> str:
     return fmt_num(x, f".{digits}%")
 
 
+PASS_MARK = ":green[**Pass**]"
+WARN_MARK = ":orange[**Warning**]"
+
+
 def check_lines(checks: Iterable[Check]) -> str:
-    """Markdown bullet list, ✅ for a passing check and ⚠️ otherwise."""
-    return "\n".join(f"- {'✅' if c.passed else '⚠️'} **{c.label}**: {c.detail}" for c in checks)
+    """Markdown bullet list, each check marked Pass or Warning."""
+    return "\n".join(
+        f"- {PASS_MARK if c.passed else WARN_MARK} **{c.label}**: {c.detail}" for c in checks
+    )
 
 
 def render_checks(checks: Iterable[Check], note: str | None = None) -> None:

@@ -55,7 +55,7 @@ def validate(settings: Settings) -> str | None:
 
 def render() -> Settings:
     sb = st.sidebar
-    sb.title("Component I — Inputs")
+    sb.title("Component I: Inputs")
     ticker = sb.selectbox(
         "Stock",
         list(data.MAG7),

@@ -24,14 +24,14 @@ from ui import (
 from ui.components import error_boundary, is_dark_theme, show_unexpected_error
 
 TAB_LABELS = [
-    "① Data & Parameters",
-    "② GBM Monte Carlo",
-    "③ Mixture Monte Carlo",
-    "④ Convergence & Comparison",
-    "⑤ Methodology",
+    "1. Data & Parameters",
+    "2. GBM Monte Carlo",
+    "3. Mixture Monte Carlo",
+    "4. Convergence & Comparison",
+    "5. Methodology",
 ]
 
-st.set_page_config(page_title="Mag 7 Option Pricer", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Mag 7 Option Pricer", layout="wide")
 
 
 def main() -> None:

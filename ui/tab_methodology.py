@@ -1,4 +1,4 @@
-"""Tab ⑤: Methodology, written for a grader.
+"""Tab 5: Methodology, written for a grader.
 
 Constants are read from ``src`` and sweep numbers from ``docs/sweep_results.csv``
 at run time, so the text cannot drift away from the code or the evidence.
@@ -34,53 +34,53 @@ REQUIREMENTS: tuple[tuple[str, str, str], ...] = (
         "II",
         "Define input parameters using historical data: Set stock price, strike price "
         "(60th quantile of the entire price history), volatility, interest rate and maturity.",
-        "① Data & Parameters · metric cards and Pricing parameters table",
+        "1. Data & Parameters · metric cards and Pricing parameters table",
     ),
     (
         "II",
         "Generate random numbers: Generate 100,000 random observations from a standard "
         "normal distribution.",
-        "② GBM Monte Carlo · Step 1",
+        "2. GBM Monte Carlo · Step 1",
     ),
     (
         "II",
         "Simulate future stock prices: Apply the Geometric Brownian Motion formula to "
         "generate possible stock prices at maturity.",
-        "② GBM Monte Carlo · Step 2",
+        "2. GBM Monte Carlo · Step 2",
     ),
     (
         "II",
         "Calculate option payoffs: Calculate the call and put payoff for each simulated "
         "stock price.",
-        "② GBM Monte Carlo · Step 3",
+        "2. GBM Monte Carlo · Step 3",
     ),
     (
         "II",
         "Discount expected payoffs: Calculate the average payoff and discount it at the "
         "risk-free interest rate.",
-        "② GBM Monte Carlo · Step 4",
+        "2. GBM Monte Carlo · Step 4",
     ),
     (
         "III",
         "Use the Monte-Carlo experiment to generates stock prices from a two-component "
         "normal mixture. Then use mixture model as the underlying risk-neutral stock-price "
         "distribution for Monte Carlo option pricing.",
-        "③ Mixture Monte Carlo · Steps 1–2",
+        "3. Mixture Monte Carlo · Steps 1–2",
     ),
     (
         "III",
         "Simulate the mixture distribution of terminal stock prices.",
-        "③ Mixture Monte Carlo · Step 3",
+        "3. Mixture Monte Carlo · Step 3",
     ),
     (
         "III",
         "Calculate call and put payoffs for each simulated price.",
-        "③ Mixture Monte Carlo · Step 4",
+        "3. Mixture Monte Carlo · Step 4",
     ),
     (
         "III",
         "Estimate option prices, confidence intervals, and convergence.",
-        "③ Mixture Monte Carlo · Step 5 (prices, CIs); ④ Convergence & Comparison · "
+        "3. Mixture Monte Carlo · Step 5 (prices, CIs); 4. Convergence & Comparison · "
         "Section A (convergence)",
     ),
 )
@@ -135,10 +135,10 @@ def count_tests(tests_dir: Path = TESTS_DIR) -> dict[str, int]:
 def requirements_markdown() -> str:
     """The checklist as a Markdown table; README.md embeds the same table."""
     lines = [
-        "| Component | Requirement (quoted from the assignment) | Where in the app | Done |",
+        "| Component | Requirement (quoted from the assignment) | Where in the app | Status |",
         "|---|---|---|:-:|",
     ]
-    lines += [f"| {c} | {text} | {where} | ✅ |" for c, text, where in REQUIREMENTS]
+    lines += [f"| {c} | {text} | {where} | Done |" for c, text, where in REQUIREMENTS]
     return "\n".join(lines)
 
 
@@ -190,7 +190,7 @@ def _data() -> None:
     example_r = data.discount_yield_to_continuous(0.0421)
     st.markdown(
         f"For example d = 4.21% gives r = {example_r:.3%}, "
-        f"{(example_r - 0.0421) * 1e4:.0f} basis points higher. Tab ① shows both d and r."
+        f"{(example_r - 0.0421) * 1e4:.0f} basis points higher. Tab 1 shows both d and r."
     )
 
 
@@ -274,10 +274,10 @@ def _mixture() -> None:
     st.markdown("**Why a mixture.**")
     st.markdown(
         "Daily stock returns usually have fatter tails than a normal distribution: large "
-        "moves are more common than GBM allows. Tab ① reports the window's excess kurtosis, "
+        "moves are more common than GBM allows. Tab 1 reports the window's excess kurtosis, "
         "which is positive when the tails are fatter than normal. A mixture of a calm and a "
         "turbulent normal reproduces this. The fit is judged by BIC, which penalises the "
-        "mixture's three extra parameters, and tab ③ reports ΔBIC = BIC₁ − BIC₂. A ΔBIC "
+        "mixture's three extra parameters, and tab 3 reports ΔBIC = BIC₁ − BIC₂. A ΔBIC "
         "above 10 is strong evidence for two components."
     )
     st.latex(
@@ -332,7 +332,7 @@ def _mixture() -> None:
     st.markdown(
         "The Z are the same draws GBM uses, and the regime labels come from an independent "
         "stream seeded with seed + 1. Because the random numbers are shared, the "
-        "differences between GBM and mixture prices in tab ④ come from the models, not "
+        "differences between GBM and mixture prices in tab 4 come from the models, not "
         "from simulation noise (Glasserman, 2003)."
     )
 
@@ -395,8 +395,8 @@ def _validation() -> None:
     st.subheader("6. Validation")
     zmax = analytics.MARTINGALE_Z_MAX
     st.markdown(
-        "**Checks in the app.** Tabs ② and ③ run four checks on every run, each shown "
-        "as passed or as a warning (tab ③ adds a fifth, exact check, described below):\n"
+        "**Checks in the app.** Tabs 2 and 3 run four checks on every run, each shown "
+        "as passed or as a warning (tab 3 adds a fifth, exact check, described below):\n"
         "- Benchmark call price inside the 95% CI.\n"
         "- Benchmark put price inside the 95% CI.\n"
         f"- Martingale: e^(−rT)·mean(S_T) equals S0 up to Monte Carlo noise, |z| ≤ {zmax:g}.\n"
@@ -412,12 +412,12 @@ def _validation() -> None:
     st.markdown(
         "A fixed tolerance, such as 0.5% of S0, would fail a correct model whose S_T is very "
         "dispersed (a rare, volatile regime makes the sample mean noisy) and would pass a "
-        "biased one at large N. Under the per-regime drift, tab ③ also shows the exact "
+        "biased one at large N. Under the per-regime drift, tab 3 also shows the exact "
         "analytic check E[S_T] = S0·e^(rT) from the closed form: the model is exactly "
         "risk-neutral, and only its Monte Carlo estimate is noisy.\n\n"
         "When every path gives the same payoff, the CI has zero width. The benchmark must "
         "then match to "
-        f"{_sci(analytics.ZERO_VARIANCE_ABS_TOL)}·S0. Tab ④ shows convergence: the running "
+        f"{_sci(analytics.ZERO_VARIANCE_ABS_TOL)}·S0. Tab 4 shows convergence: the running "
         "estimate with its band, the standard error against N on log-log axes (slope "
         "−½), and tables at N = 1,000 to 100,000."
     )

@@ -1,4 +1,4 @@
-"""Tab ①: the window's prices and returns, and the pricing inputs derived from them."""
+"""Tab 1: the window's prices and returns, and the pricing inputs derived from them."""
 
 from __future__ import annotations
 

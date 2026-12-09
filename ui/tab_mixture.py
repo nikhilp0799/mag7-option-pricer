@@ -1,4 +1,4 @@
-"""Tab ③: Component III, Monte Carlo under a two-component normal mixture."""
+"""Tab 3: Component III, Monte Carlo under a two-component normal mixture."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def render(
     cols[0].metric("BIC (1 component)", f"{fit.bic_1:,.1f}")
     cols[1].metric("BIC (2 components)", f"{fit.bic_2:,.1f}")
     cols[2].metric("ΔBIC = BIC₁ − BIC₂", f"{fit.delta_bic:+,.1f}")
-    cols[3].metric("EM converged", "✅ Yes" if fit.converged else "⚠️ No")
+    cols[3].metric("EM converged", "Yes" if fit.converged else "No")
     st.caption(
         "Lower BIC is better. ΔBIC > 10 is strong evidence that the mixture fits the returns "
         "better than a single normal, after penalising its 3 extra parameters."

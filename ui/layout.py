@@ -14,17 +14,17 @@ HOW_TO_STEPS = (
     "the 60th-percentile strike K, σ and r.",
     "**Optionally open *Model settings*** to change the maturity T, the strike basis, the "
     "risk-free rate, the mixture drift method, N or the seed.",
-    "**Read the tabs in order:** ① the inputs, ② GBM Monte Carlo, ③ mixture Monte Carlo, "
-    "④ convergence and the GBM-vs-mixture comparison.",
-    "**Check the method** in ⑤ Methodology, and download paths or the results summary as "
-    "CSV from tabs ①–④.",
+    "**Read the tabs in order:** tab 1 the inputs, tab 2 GBM Monte Carlo, tab 3 mixture "
+    "Monte Carlo, tab 4 convergence and the GBM-vs-mixture comparison.",
+    "**Check the method** in tab 5 Methodology, and download paths or the results summary as "
+    "CSV from tabs 1 to 4.",
 )
 
 
 def render_header() -> None:
     st.title(APP_TITLE)
     st.caption(
-        "INFO7374 Trading System Engineering — Final Project · Monte Carlo pricing of "
+        "INFO7374 Trading System Engineering · Final Project · Monte Carlo pricing of "
         "European options under GBM and a two-component normal mixture"
     )
 
@@ -88,7 +88,7 @@ def render_sources(inputs: PricingInputs) -> None:
         else:
             last = inputs.price_snapshot_last_date
             last_txt = last.isoformat() if last else "unknown"
-            st.warning(f"Prices: bundled snapshot (last date {last_txt}) — {why}")
+            st.warning(f"Prices: bundled snapshot (last date {last_txt}): {why}")
     with col_r:
         if inputs.r_source == "live":
             st.caption(
@@ -98,10 +98,10 @@ def render_sources(inputs: PricingInputs) -> None:
         elif inputs.r_source == "user override":
             st.caption(f"Risk-free rate: user override ({inputs.r:.2%}, continuously compounded)")
         elif inputs.r_source == "snapshot":
-            st.warning(f"Risk-free rate: bundled ^IRX snapshot — {why}")
+            st.warning(f"Risk-free rate: bundled ^IRX snapshot: {why}")
         else:
             st.warning(
-                f"Risk-free rate: default {inputs.r:.2%} (continuously compounded) — "
+                f"Risk-free rate: default {inputs.r:.2%} (continuously compounded): "
                 "^IRX unavailable"
             )
 
